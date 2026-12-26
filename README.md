@@ -742,9 +742,13 @@ ruff check dooropener/ tests/
 bandit -q -r dooropener/
 ```
 
-CI (`.github/workflows/ci.yml`) runs these on every push and pull request, and
-builds and starts both images, the standalone `Dockerfile.dev` and the app's own
-`dooropener/Dockerfile`, on arm64 and x86-64. Dependabot proposes dependency updates monthly.
+CI (`.github/workflows/ci.yml`) runs these on every push to `master` and every
+pull request. On a pull request it also builds and starts both images, the
+standalone `Dockerfile.dev` and the app's own `dooropener/Dockerfile`, on arm64
+and x86-64. Dependabot proposes updates monthly, in one pull request each for the
+Python packages, the base images and the GitHub Actions, and security fixes as
+soon as they are out. On a fork, enable it first under Settings → Advanced
+Security → Dependabot.
 
 A release is a pull request to `master` that bumps `version` in
 `dooropener/config.yaml`. Home Assistant offers the update once it is merged.
