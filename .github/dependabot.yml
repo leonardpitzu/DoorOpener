@@ -1,11 +1,33 @@
+# Monthly, one pull request per ecosystem, so CI runs once for the lot. Security
+# fixes don't wait for the month: GitHub opens those as they are published.
+# On a fork this file does nothing until version updates are enabled in
+# Settings > Advanced Security > Dependabot.
 version: 2
 updates:
-  # Python (pip) dependencies
+  # Python: requirements-dev.txt, which includes the app's own dooropener/requirements.txt
   - package-ecosystem: pip
     directory: /
     schedule:
       interval: monthly
     open-pull-requests-limit: 5
+    groups:
+      python:
+        patterns: ["*"]
+    labels:
+      - dependencies
+      - automated
+
+  # Base images: the app's Dockerfile and the standalone Dockerfile.dev
+  - package-ecosystem: docker
+    directories:
+      - /dooropener
+      - /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+    groups:
+      base-images:
+        patterns: ["*"]
     labels:
       - dependencies
       - automated
@@ -16,6 +38,9 @@ updates:
     schedule:
       interval: monthly
     open-pull-requests-limit: 5
+    groups:
+      actions:
+        patterns: ["*"]
     labels:
       - dependencies
       - automated
