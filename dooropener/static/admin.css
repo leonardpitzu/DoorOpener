@@ -357,7 +357,7 @@ select, input {
     color: rgba(0, 0, 0, 0.6);
 }
 
-/* Signed in through Home Assistant, and the notice pages */
+/* Signed in through the embedding proxy, and the notice pages */
 .ha-user {
     font-size: 0.9em;
     color: rgba(0, 0, 0, 0.6);

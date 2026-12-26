@@ -50,6 +50,10 @@ def _block(throttle, key):
         throttle.fail(key)
 
 
+def _last_status(app_module):
+    return app_module.audit_log.tail()[-1]["status"]
+
+
 def _session_id(client):
     client.post("/open-door", data=json.dumps({}), headers=_std_headers())
     with client.session_transaction() as s:
@@ -61,9 +65,9 @@ def test_open_door_session_blocked_flow(_client, app_module):
     r = _client.post(
         "/open-door", data=json.dumps({"pin": "1234"}), headers=_std_headers()
     )
-    assert r.status_code == 429
-    data = r.get_json()
-    assert "blocked_until" in data
+    assert r.status_code == 401
+    assert r.get_json() == {"status": "error", "message": "NOT OPENED"}  # nothing says blocked
+    assert _last_status(app_module) == "BLOCKED"
 
 
 def test_open_door_ip_blocked_flow(_client, app_module, monkeypatch):
@@ -72,7 +76,9 @@ def test_open_door_ip_blocked_flow(_client, app_module, monkeypatch):
     r = _client.post(
         "/open-door", data=json.dumps({"pin": "1234"}), headers=_std_headers()
     )
-    assert r.status_code == 429
+    assert r.status_code == 401
+    assert r.get_json() == {"status": "error", "message": "NOT OPENED"}  # nothing says blocked
+    assert _last_status(app_module) == "BLOCKED"
 
 
 def test_admin_auth_blocking(_client, app_module, monkeypatch):
@@ -107,7 +113,7 @@ def test_testmode_pin_success(_client, app_module):
         "/open-door", data=json.dumps({"pin": "1234"}), headers=_std_headers()
     )
     assert r.status_code == 200
-    assert "test mode" in r.get_json().get("message", "")
+    assert r.get_json()["message"] == "OPENED"
 
 
 def test_admin_logout_endpoint(_client):
@@ -167,7 +173,7 @@ def test_each_kind_of_entity_opens_with_its_own_service(_client, app_module, mon
             "/open-door", data=json.dumps({"pin": "1234"}), headers=_std_headers()
         )
         assert r.status_code == 200
-        assert r.get_json()["message"] == "Door is opening"
+        assert r.get_json()["message"] == "OPENED"
         assert post.call_args.args[0].endswith(f"/api/services/{service}")
         assert post.call_args.kwargs["json"] == {"entity_id": entity}
 
@@ -195,50 +201,27 @@ def test_admin_logs_parsing(_client, app_module):
     assert any(row.get("user") == "alice" for row in data["logs"])
 
 
-def test_blocked_denies_correct_pin_and_returns_blocked_until(_client, app_module):
+def test_blocked_denies_the_correct_pin_without_saying_so(_client, app_module):
     app_module.users_store.create_user("alice", "1234", doors=["door"])
     _block(app_module.rate_limiter.pin_session, _session_id(_client))
     r = _client.post(
         "/open-door", data=json.dumps({"pin": "1234"}), headers=_std_headers()
     )
-    assert r.status_code == 429
-    data = r.get_json()
-    assert data.get("status") == "error"
-    assert "blocked_until" in data
-
-
-def test_open_door_block_set_on_failure_includes_blocked_until(_client, app_module):
-    import config
-    headers = _std_headers()
-    _client.post("/open-door", data=json.dumps({"pin": "0000"}), headers=headers)
-    with _client.session_transaction() as s:
-        sid = s.get("_session_id")
-    assert sid
-    for i in range(config.SESSION_MAX_ATTEMPTS - 1):
-        r = _client.post("/open-door", data=json.dumps({"pin": "0000"}), headers=headers)
     assert r.status_code == 401
-    data = r.get_json()
-    assert data.get("status") == "error"
-    assert "blocked_until" in data
-    r2 = _client.post("/open-door", data=json.dumps({"pin": "0000"}), headers=headers)
-    assert r2.status_code == 429
-    data2 = r2.get_json()
-    assert "blocked_until" in data2
+    assert r.get_json() == {"status": "error", "message": "NOT OPENED"}  # nothing says blocked
+    assert _last_status(app_module) == "BLOCKED"
 
 
-def test_invalid_pin_format_counts_toward_a_block(_client, app_module):
-    """Bad-format PINs are failures: the one that trips the block says so, the next gets 429."""
+@pytest.mark.parametrize("pin", ["0000", "abc"])
+def test_a_block_looks_like_the_wrong_pins_before_it(_client, app_module, pin):
+    """Wrong or malformed: the tries before, at and after the block get one answer."""
     import config
-    headers = _std_headers()
-    for _ in range(config.SESSION_MAX_ATTEMPTS - 1):
-        r = _client.post("/open-door", data=json.dumps({"pin": "abc"}), headers=headers)
-        assert r.status_code == 400
-        assert "blocked_until" not in r.get_json()
-    r = _client.post("/open-door", data=json.dumps({"pin": "abc"}), headers=headers)
-    assert r.status_code == 400
-    assert "blocked_until" in r.get_json()
-    r = _client.post("/open-door", data=json.dumps({"pin": "abc"}), headers=headers)
-    assert r.status_code == 429
+    answers = set()
+    for _ in range(config.SESSION_MAX_ATTEMPTS + 1):
+        r = _client.post("/open-door", data=json.dumps({"pin": pin}), headers=_std_headers())
+        answers.add((r.status_code, r.get_data()))
+    assert len(answers) == 1
+    assert _last_status(app_module) == "BLOCKED"
 
 
 def test_admin_ip_block_across_sessions(_client, app_module, monkeypatch):

@@ -1,7 +1,6 @@
-# Per-arch base rather than the multi-platform ghcr.io/home-assistant/base
-# manifest, which has no armv7 — and config.yaml still lists armv7.
-ARG BUILD_ARCH=amd64
-FROM ghcr.io/home-assistant/${BUILD_ARCH}-base:3.21
+# Multi-platform (arm64 and amd64), so the Supervisor and a plain `docker build`
+# both get the right one.
+FROM ghcr.io/home-assistant/base:3.24
 
 LABEL \
     org.opencontainers.image.title="DoorOpener" \

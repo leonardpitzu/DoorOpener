@@ -98,7 +98,7 @@ the panel there (the gear icon on the keypad).
 ### The keypad, and shortcut links
 
 Enter a PIN on the keypad: it goes through by itself once you stop typing, and
-the PIN box turns green, red or amber with the result. A PIN that may open one
+the PIN box turns green when a door opens and red when none does. A PIN that may open one
 door opens it at once; one that may open several shows a tile for each, for 30
 seconds: tap the one to open. Each PIN entry opens one door, so the barrier and
 then the door means entering the PIN twice.
@@ -108,8 +108,9 @@ The link is the same for everyone (put it on a QR code at the barrier, or on
 your home screen, where each shortcut gets an icon of its own); the PIN decides
 which of its doors it may open.
 
-The keypad never shows whose PIN it was: it says good morning, afternoon or
-evening by the phone's clock. Names are in the admin panel and the audit log.
+The keypad says "OPENED" or "NOT OPENED", whatever is being opened, and never
+whose PIN it was or what went wrong: a wrong PIN and a Home Assistant that does
+not answer look the same. Names and reasons are in the audit log.
 
 ### Users and guests
 
@@ -136,12 +137,10 @@ Examples: a friend staying three days is a guest until the end of day 3, any
 number of uses. A courier is a guest until Monday, 1 use, Monday 10:00-13:30.
 
 Times are the door's local time. Outside its window, a PIN is answered like any
-wrong one, so a stranger cannot tell it exists, with one exception: a phone that
-has opened a door with that same user's PIN before is told why ("Not now. You
-can open again tomorrow at 07:00.", "This PIN expired on Sun 9 Nov.", "This PIN
-can't open Barrier."), and those tries do not count as wrong ones. A new PIN
-forgets the phones that knew the old one. The audit log always says whose PIN
-it was and why.
+wrong one, "NOT OPENED", so nobody can tell it exists. The audit log says whose
+PIN it was and why. From a phone that has opened a door with that same user's
+PIN before, those tries do not count as wrong ones; a new PIN forgets the phones
+that knew the old one.
 
 PINs are stored hashed, so nobody can read them back: not from the admin panel,
 not from a backup made from now on. Pass a PIN on when you create it. Plain-text
@@ -171,8 +170,10 @@ the cleaner arrives. Test mode sends neither.
   persistent notification (id `dooropener_alert`) in Home Assistant. Valid PINs
   keep working.
 - **No PIN oracle**: a disabled PIN, one outside its window, or one for another
-  door is answered like any wrong PIN; only the audit log names the account,
-  and only its owner's own phone is told why.
+  door is answered like any wrong PIN; only the audit log names the account
+  and the reason. A blocked keypad gives that same answer, even to a right PIN.
+- **Nothing about the backend**: a right PIN that could not open gets the same
+  answer as a wrong one, and no public page names Home Assistant.
 
 ## Data Storage
 
@@ -189,6 +190,9 @@ All app data is stored in `/data/` (persisted across restarts):
 
 ## Upgrading
 
+- **3.1.2**: the keypad says only "OPENED" or "NOT OPENED", on every phone, also
+  while it is blocked; look in the audit log for the reason. 32-bit ARM (armv7)
+  is no longer supported.
 - **3.1**: the stored PINs are keyed with a new `pin_key`, created on the first
   start; no PIN changes. An admin password on the keypad port must now be at
   least 12 characters, or DoorOpener does not start.

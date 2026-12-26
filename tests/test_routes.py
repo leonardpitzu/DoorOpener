@@ -98,7 +98,7 @@ def test_correct_pin_during_a_block_is_refused_and_keeps_the_block(client, monke
 
     r = client.post("/open-door", json={"pin": "1357"})
 
-    assert r.status_code == 429
+    assert r.status_code == 401 and r.get_json()["message"] == "NOT OPENED"
     assert throttle.blocked_until("sessBlock") is not None
 
 

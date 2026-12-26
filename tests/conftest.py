@@ -68,6 +68,7 @@ def reset_state(monkeypatch):
     monkeypatch.setitem(pins._SCRYPT, "n", 2**4)
     monkeypatch.setattr(app_module, "rate_limiter", RateLimiter())
     monkeypatch.setattr(app_module, "passes", Passes())
+    monkeypatch.setattr(app_module.audit_log, "_repeats", {})
     # Dedicated CSRF tests switch it back on.
     monkeypatch.setitem(app_module.app.config, "CSRF_ENABLED", False)
     # Reset users_store to empty (tests add users as needed)

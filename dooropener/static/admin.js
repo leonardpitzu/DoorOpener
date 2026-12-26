@@ -1,6 +1,6 @@
 // DoorOpener admin panel. The server passes its settings as data- attributes on
 // <body>; BASE is the path the panel is served under: '' on DoorOpener's own port,
-// the ingress path inside Home Assistant's sidebar.
+// the path of the proxy it is embedded through.
 const BASE = document.body.dataset.base || '';
 const CSRF_TOKEN = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
 const DAY_NAMES = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -56,7 +56,7 @@ async function checkAuthentication() {
     if (dash && dash.style.display !== 'none') {
         // Server already rendered the dashboard — we're authenticated
         isAuthenticated = true;
-        const form = document.getElementById('loginForm');  // absent inside Home Assistant
+        const form = document.getElementById('loginForm');  // absent when already signed in
         if (form) form.style.display = 'none';
         await Promise.all([loadLogs(), loadUsers()]);
     }

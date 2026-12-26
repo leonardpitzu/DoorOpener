@@ -142,3 +142,32 @@ def test_a_new_log_is_private(tmp_path):
     AuditLog(str(tmp_path / "logs" / "log.txt"))
     assert (tmp_path / "logs" / "log.txt").stat().st_mode & 0o777 == 0o600
     assert (tmp_path / "logs").stat().st_mode & 0o777 == 0o700
+
+
+def test_a_repeated_entry_is_written_once_a_minute_and_counts_the_rest(log, monkeypatch):
+    tick = {"t": 1000.0}
+    monkeypatch.setattr("audit.time.monotonic", lambda: tick["t"])
+
+    def blocked(ip="1.2.3.4", status="BLOCKED"):
+        log.record_repeated(ip, "s", "UNKNOWN", status, "Blocked")
+
+    for _ in range(5):
+        blocked()
+    blocked(ip="5.6.7.8")  # another client, and another status, have their own count
+    blocked(status="ADMIN_BLOCKED")
+    assert [e["details"] for e in log.tail()] == ["Blocked"] * 3
+    tick["t"] += 60
+    blocked()
+    assert log.tail()[-1]["details"] == "Blocked (+4 more not logged)"
+    tick["t"] += 60
+    blocked()
+    assert log.tail()[-1]["details"] == "Blocked"
+
+
+def test_clients_gone_quiet_are_forgotten(log, monkeypatch):
+    tick = {"t": 1000.0}
+    monkeypatch.setattr("audit.time.monotonic", lambda: tick["t"])
+    log.record_repeated("1.2.3.4", "s", "UNKNOWN", "BLOCKED", "Blocked")
+    tick["t"] += 3601
+    log.prune()
+    assert log._repeats == {}

@@ -50,7 +50,7 @@ def test_a_pin_for_one_door_opens_it_at_once(app_module, keypad):
     app_module.users_store.create_user("kid", "2468", doors=["door"])
     r = _open(keypad, "2468")
     assert r.status_code == 200
-    assert r.get_json() == {"status": "success", "door": "door", "message": "Door is opening (test mode)"}
+    assert r.get_json() == {"status": "success", "door": "door", "message": "OPENED"}
     assert _last_audit(app_module)["details"] == "Door opened (TEST MODE)"
 
 
@@ -119,7 +119,7 @@ def test_a_shortcut_to_two_doors_opens_the_one_a_pin_may(app_module, keypad):
 def test_a_pin_on_a_shortcut_it_may_not_open_is_a_wrong_pin(app_module, keypad):
     app_module.users_store.create_user("kid", "2468", doors=["door"])
     r = _open(keypad, "2468", ["barrier"])
-    assert r.status_code == 401 and r.get_json()["message"] == "Invalid PIN"
+    assert r.status_code == 401 and r.get_json()["message"] == "NOT OPENED"
     entry = _last_audit(app_module)
     assert (entry["user"], entry["status"], entry["details"]) == ("kid", "NOT_ALLOWED", "Invalid PIN (Barrier)")
 
@@ -136,7 +136,7 @@ def test_an_unknown_door_is_refused(app_module, keypad):
 
 
 # ---------------------------------------------------------------------------
-# Refusals: vague to strangers, plain to the user's own phone
+# Refusals: the same answer on every phone; the user's own phone is not counted
 # ---------------------------------------------------------------------------
 KIDS = {"schedule": [{"days": [0, 1, 2, 3, 4], "hours": ["07:00", "20:00"]}]}
 
@@ -151,7 +151,7 @@ def test_a_pin_outside_its_window_is_just_a_wrong_pin(app_module, keypad, rules,
     app_module.users_store.create_user("guest", "2468", access_rules=rules, doors=["door"])
     r = _open(keypad, "2468")
     assert r.status_code == 401
-    assert r.get_json()["message"] == "Invalid PIN"  # nothing tells a stranger the PIN exists
+    assert r.get_json()["message"] == "NOT OPENED"  # nothing tells a stranger the PIN exists
     entry = _last_audit(app_module)
     assert (entry["user"], entry["status"]) == ("guest", status)
 
@@ -175,39 +175,46 @@ def _known_phone(app_module, clock, user, pin, rules, doors=("door",)):
     return phone
 
 
-def test_the_owners_phone_is_told_why_and_not_counted(app_module, clock):
+def test_the_owners_phone_gets_the_same_answer_but_is_not_counted(app_module, clock):
     phone = _known_phone(app_module, clock, "kid", "2468", KIDS)
     clock["now"] = WED_NOON.replace(hour=22)
     for _ in range(10):  # more than any block allows: none of these count
         r = _open(phone, "2468")
-        assert r.status_code == 403
-        assert r.get_json() == {"status": "refused", "message": "Not now. You can open again tomorrow at 07:00."}
+        assert r.status_code == 401
+        assert r.get_json() == {"status": "error", "message": "NOT OPENED"}
     entry = _last_audit(app_module)
-    assert entry["status"] == "OUTSIDE_SCHEDULE" and "told to a phone that opened before" in entry["details"]
+    assert entry["status"] == "OUTSIDE_SCHEDULE" and "not counted" in entry["details"]
+    clock["now"] = WED_NOON + timedelta(days=1)
+    assert _open(phone, "2468").status_code == 200  # not blocked
     # Wrong PINs from that same phone still count.
     assert _open(phone, "9999").status_code == 401
 
 
-def test_another_phone_hears_only_invalid_pin(app_module, clock):
+def _counted(app_module, phone, pin) -> bool:
+    """Whether enough tries of *pin* from *phone* get it blocked."""
+    for _ in range(app_module.config.MAX_ATTEMPTS + 1):
+        assert _open(phone, pin).get_json() == {"status": "error", "message": "NOT OPENED"}
+    return _last_audit(app_module)["status"] == "BLOCKED"
+
+
+def test_another_phone_is_counted(app_module, clock):
     _known_phone(app_module, clock, "kid", "2468", KIDS)
     clock["now"] = WED_NOON.replace(hour=22)
-    stranger = app_module.app.test_client()
-    r = _open(stranger, "2468")
-    assert r.status_code == 401 and r.get_json()["message"] == "Invalid PIN"
+    assert _counted(app_module, app_module.app.test_client(), "2468")
 
 
-def test_a_phone_that_knew_another_user_is_not_told(app_module, clock):
+def test_a_phone_that_knew_another_user_is_counted(app_module, clock):
     phone = _known_phone(app_module, clock, "dad", "1357", None)
     app_module.users_store.create_user("kid", "2468", doors=["door"], access_rules=KIDS)
     clock["now"] = WED_NOON.replace(hour=22)
-    assert _open(phone, "2468").status_code == 401
+    assert _counted(app_module, phone, "2468")
 
 
 def test_a_new_pin_forgets_the_phone(app_module, clock):
     phone = _known_phone(app_module, clock, "kid", "2468", KIDS)
     app_module.users_store.update_user("kid", pin="8642")
     clock["now"] = WED_NOON.replace(hour=22)
-    assert _open(phone, "8642").status_code == 401
+    assert _counted(app_module, phone, "8642")
 
 
 def test_a_forged_phone_cookie_is_ignored(app_module, clock):
@@ -215,27 +222,7 @@ def test_a_forged_phone_cookie_is_ignored(app_module, clock):
     clock["now"] = WED_NOON.replace(hour=22)
     stranger = app_module.app.test_client()
     stranger.set_cookie("dooropener_phone", '[["kid","0000000000000000"]]')
-    assert _open(stranger, "2468").status_code == 401
-
-
-@pytest.mark.parametrize("rules, doors, message", [
-    ({"valid_until": "2026-11-11T11:00"}, None, "This PIN expired on Wed 11 Nov."),
-    ({"valid_from": "2026-11-12T08:00", "valid_until": "2026-11-14T08:00"}, None,
-     "Not yet. This PIN works from tomorrow at 08:00."),
-    ({"schedule": [{"days": [0], "hours": ["08:00", "09:00"]}]}, None, "Not now. You can open again on Monday at 08:00."),
-    ({"valid_until": "2026-11-11T23:59", "schedule": [{"days": [0], "hours": ["08:00", "09:00"]}]}, None,
-     "Not now, and this PIN has no times left to open."),
-    (None, ["barrier"], "This PIN can't open Barrier."),
-])
-def test_what_the_owner_is_told(app_module, clock, rules, doors, message):
-    phone = _known_phone(app_module, clock, "guest", "2468", rules)
-    assert _open(phone, "2468", doors).get_json()["message"] == message
-
-
-def test_a_disabled_pin_on_its_phone(app_module, clock):
-    phone = _known_phone(app_module, clock, "guest", "2468", None)
-    app_module.users_store.update_user("guest", active=False)
-    assert _open(phone, "2468").get_json()["message"] == "This PIN is switched off."
+    assert _counted(app_module, stranger, "2468")
 
 
 # ---------------------------------------------------------------------------
@@ -249,9 +236,9 @@ def test_a_courier_gets_barrier_door_and_barrier_out_for_one_use(app_module, key
         assert _open(keypad, "8642", [door]).status_code == 200
     assert "use 1 of 1" in app_module.audit_log.tail()[-3]["details"]
     clock["now"] = WED_NOON + timedelta(minutes=16)
-    r = _open(keypad, "8642", ["door"])  # the courier's own phone is told why
-    assert r.status_code == 403 and r.get_json()["message"] == "This PIN has been used up."
-    assert _open(app_module.app.test_client(), "8642").status_code == 401  # anyone else: a wrong PIN
+    r = _open(keypad, "8642", ["door"])
+    assert r.status_code == 401 and r.get_json()["message"] == "NOT OPENED"
+    assert _open(app_module.app.test_client(), "8642").status_code == 401
     statuses = [entry["status"] for entry in app_module.audit_log.tail()[-3:]]
     assert statuses == ["SWITCHED_OFF", "USED_UP", "USED_UP"]
     (user,) = app_module.users_store.list_users()["users"]
@@ -266,7 +253,7 @@ def test_a_friend_is_switched_off_after_the_last_day(app_module, keypad, clock):
         assert _open(keypad, "2468").status_code == 200  # as often as needed
         assert _open(keypad, "2468").status_code == 200
     clock["now"] = datetime(2026, 11, 14, 8, 0, tzinfo=config.TIMEZONE)
-    assert _open(keypad, "2468").get_json()["message"] == "This PIN expired on Fri 13 Nov."
+    assert _open(keypad, "2468").get_json()["message"] == "NOT OPENED"
     assert app_module.users_store.list_users()["users"][0]["finished"] == "EXPIRED"
 
 
@@ -406,7 +393,7 @@ def no_home_assistant(app_module, monkeypatch):
 def test_without_home_assistant_the_keypad_answers_and_calls_nobody(app_module, keypad, no_home_assistant, caplog):
     app_module.users_store.create_user("alice", "1357", doors=["door"])
     r = _open(keypad, "1357")
-    assert r.status_code == 502 and r.get_json()["status"] == "error"
+    assert r.status_code == 401 and r.get_json() == {"status": "error", "message": "NOT OPENED"}
     assert _last_audit(app_module)["details"] == "Door: No Home Assistant configured"
     assert _open(keypad, "9999").status_code == 401
     assert keypad.get("/battery?door=door").get_json() == {"level": None}

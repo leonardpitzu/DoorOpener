@@ -51,9 +51,38 @@ def test_open_door_invalid_input(client):
     assert response.status_code == 400
 
     response = client.post("/open-door", json={"pin": "abc"}, headers=headers)
-    assert response.status_code == 400
+    assert response.status_code == 401
 
 
 def test_admin_authentication(client):
     response = client.get("/admin/logs")
     assert response.status_code == 401
+
+
+def test_a_hanging_battery_read_holds_up_one_request_only(client):
+    """The others get the previous value at once, and the failure is cached."""
+    import threading
+
+    import app as app_module
+    import requests
+
+    ha = app_module.ha_client
+    entity = "sensor.test_door_battery"
+    ha._batteries[entity] = (float("-inf"), 64)  # read long ago
+    reading, release = threading.Event(), threading.Event()
+
+    def hang(url, timeout):
+        assert timeout <= 3
+        reading.set()
+        release.wait(5)
+        raise requests.Timeout("slow")
+
+    with patch.object(ha.session, "get", side_effect=hang) as get:
+        first = threading.Thread(target=ha.get_battery_level, args=(entity,))
+        first.start()
+        assert reading.wait(5)
+        assert client.get("/battery").get_json() == {"level": 64}  # did not wait
+        release.set()
+        first.join(5)
+        assert client.get("/battery").get_json() == {"level": 64}
+        assert get.call_count == 1

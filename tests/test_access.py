@@ -5,7 +5,7 @@ import pytest
 
 from access import (
     EXPIRED, NOT_YET_VALID, OUTSIDE_SCHEDULE, USED_UP, VISIT, Usage, denial, finished, in_visit, is_guest,
-    next_window, normalize, upgrade,
+    normalize, upgrade,
 )
 
 WED_NOON = datetime(2026, 11, 11, 12, 0)  # a Wednesday
@@ -153,21 +153,6 @@ def test_a_visit_from_a_clock_set_back_does_not_count():
 # ---------------------------------------------------------------------------
 # The next time a schedule lets a PIN in (what its owner is told)
 # ---------------------------------------------------------------------------
-def test_next_window():
-    kids = normalize({"schedule": [row([0, 1, 2, 3, 4], ["07:00", "20:00"]), row([5, 6], ["09:00", "21:00"])]})
-    assert next_window(kids, at(2, "22:00")) == at(3, "07:00")   # Wednesday night: Thursday morning
-    assert next_window(kids, at(2, "06:00")) == at(2, "07:00")   # later the same day
-    assert next_window(kids, at(4, "21:00")) == at(5, "09:00")   # Friday night: Saturday at 9
-    weekends = normalize({"schedule": [row([5, 6])]})
-    assert next_window(weekends, at(2, "12:00")) == at(5, "00:00")
-    assert next_window(None, WED_NOON) is None
-
-
-def test_no_next_window_after_the_end_date():
-    guest = normalize({"valid_until": "2026-11-11T23:59", "schedule": [row([0, 1, 2, 3, 4], ["08:00", "18:00"])]})
-    assert next_window(guest, at(2, "19:00")) is None
-
-
 # ---------------------------------------------------------------------------
 # Rules from before 3.0
 # ---------------------------------------------------------------------------

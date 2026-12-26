@@ -24,7 +24,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-      - run: pip install ruff==0.15.1
+      - run: pip install ruff==0.17.8
       - name: Check for errors
         run: ruff check dooropener/ tests/
 
@@ -57,35 +57,48 @@ jobs:
       - name: Security scan
         run: bandit -q -r dooropener/
 
-  docker:
-    name: Docker Build
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - name: Build Docker image
-        run: docker build -f Dockerfile.dev -t dooropener:ci .
-
-  app:
-    name: App image
-    runs-on: ubuntu-latest
+  # Both images, on both architectures: built natively and started, since a build
+  # alone does not show that the app runs on that base and Python.
+  images:
+    name: ${{ matrix.image.name }} (${{ matrix.platform.arch }})
+    runs-on: ${{ matrix.platform.runner }}
     timeout-minutes: 15
     needs: [tests]
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - { arch: amd64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+        # Nothing is published: the Supervisor builds the app image on the Home
+        # Assistant host from config.yaml's version, and compose the standalone one.
+        image:
+          - { name: App image, context: dooropener, file: dooropener/Dockerfile }
+          - { name: Standalone image, context: ., file: Dockerfile.dev }
     steps:
       - uses: actions/checkout@v7
-      - uses: docker/setup-buildx-action@v4
-
-      # Nothing is published: the Supervisor builds this on the Home Assistant
-      # host from config.yaml's version. Dockerfile.dev above is a different
-      # image, so without this the app's own Dockerfile has no CI coverage.
-      - name: Build app image
-        uses: docker/build-push-action@v7
-        with:
-          context: dooropener
-          push: false
-          load: true
-          tags: dooropener-app:ci
-          build-args: |
-            BUILD_VERSION=ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Build
+        run: docker build -f "${{ matrix.image.file }}" --build-arg BUILD_VERSION=ci -t dooropener:ci "${{ matrix.image.context }}"
+      - name: Start it and wait for a healthy answer
+        run: |
+          mkdir data
+          cat > data/options.json <<'JSON'
+          {
+            "doors": [{"name": "Door", "entity_id": "lock.example"}],
+            "ha_url": "http://example.invalid:8123",
+            "ha_token": "none",
+            "settings": {"admin_password": "ci-only-password"}
+          }
+          JSON
+          chmod -R a+rwX data
+          docker run -d --name dooropener -p 6532:6532 -v "$PWD/data:/data" \
+            -e DOOROPENER_OPTIONS_PATH=/data/options.json \
+            -e USERS_STORE_PATH=/data/users.json \
+            -e DOOROPENER_LOG_DIR=/data/logs \
+            -e DOOROPENER_SECRET_KEY_FILE=/data/secret_key \
+            -e DOOROPENER_PIN_KEY_FILE=/data/pin_key \
+            dooropener:ci
+          curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://localhost:6532/health
+      - name: Container log
+        if: always()
+        run: docker logs dooropener

@@ -140,30 +140,6 @@ def _finished(rules: dict, usage: Usage, local: datetime) -> str | None:
     return None
 
 
-def next_window(rules: dict | None, now: datetime) -> datetime | None:
-    """When the schedule next lets the PIN in after *now*, within a week (naive local time).
-
-    ``None`` when it never does again: no schedule, or the guest's end date comes first.
-    """
-    schedule = (rules or {}).get("schedule")
-    if not schedule:
-        return None
-    local = _local(now).replace(second=0, microsecond=0)
-    for offset in range(8):
-        day = local.date() + timedelta(days=offset)
-        starts = [
-            datetime.combine(day, time.fromisoformat(row["hours"][0]) if row.get("hours") else time(0, 0))
-            for row in schedule
-            if row.get("days") is None or day.weekday() in row["days"]
-        ]
-        later = [start for start in starts if start > local]
-        if later:
-            soonest = min(later)
-            until = rules.get("valid_until")
-            return None if until and soonest >= datetime.fromisoformat(until) else soonest
-    return None
-
-
 def _local(now: datetime) -> datetime:
     return now.replace(tzinfo=None)
 
