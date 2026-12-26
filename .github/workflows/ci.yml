@@ -84,7 +84,7 @@ jobs:
           mkdir data
           cat > data/options.json <<'JSON'
           {
-            "doors": [{"name": "Door", "entity_id": "lock.example"}],
+            "doors": [{"id": "door", "name": "Door", "entity_id": "lock.example"}],
             "ha_url": "http://example.invalid:8123",
             "ha_token": "none",
             "settings": {"admin_password": "ci-only-password"}
