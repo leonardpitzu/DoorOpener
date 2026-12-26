@@ -8,6 +8,7 @@ The events and logbook entries are also skipped when ``report_to_ha`` is off.
 """
 
 import logging
+import threading
 import time
 
 import requests
@@ -43,9 +44,10 @@ class HAClient:
     the ``config`` module at call time so that tests can monkeypatch them.
     """
 
-    __slots__ = ("session", "_batteries")
+    __slots__ = ("session", "_batteries", "_battery_reads", "_battery_lock")
 
     _BATTERY_TTL = 60  # seconds
+    _BATTERY_TIMEOUT = 3  # seconds
 
     def __init__(self):
         self.session = requests.Session()
@@ -60,6 +62,8 @@ class HAClient:
             }
         )
         self._batteries: dict[str, tuple[float, int | None]] = {}  # entity -> (fetched at, level)
+        self._battery_reads: set[str] = set()  # the sensors being read right now
+        self._battery_lock = threading.Lock()
 
     @property
     def available(self) -> bool:
@@ -121,27 +125,44 @@ class HAClient:
             logger.warning("Home Assistant API error: %s", resp.status_code)
 
     def get_battery_level(self, entity: str) -> int | None:
-        """A battery sensor's percentage (0-100), or ``None``. Cached for 60s per sensor."""
+        """A battery sensor's percentage (0-100), or ``None``. Cached for 60s per sensor.
+
+        One request at a time reads a sensor; the others get the previous value at once.
+        Keypads poll this, and a Home Assistant that hangs would otherwise tie up every
+        server thread. A failed read is cached too, and keeps the previous value.
+        """
         if not entity or not self.available:
             return None
-        now = time.monotonic()
-        fetched_at, cached = self._batteries.get(entity, (None, None))
-        if fetched_at is not None and now - fetched_at < self._BATTERY_TTL:
-            return cached
+        with self._battery_lock:
+            fetched_at, cached = self._batteries.get(entity, (None, None))
+            fresh = fetched_at is not None and time.monotonic() - fetched_at < self._BATTERY_TTL
+            if fresh or entity in self._battery_reads:
+                return cached
+            self._battery_reads.add(entity)
+        level = cached
         try:
-            resp = self.session.get(f"{config.ha_url}/api/states/{entity}", timeout=10)
+            level = self._read_battery(entity, cached)
+        finally:
+            with self._battery_lock:
+                # Stamped after the read, so a slow failure also counts for the full TTL.
+                self._batteries[entity] = (time.monotonic(), level)
+                self._battery_reads.discard(entity)
+        return level
+
+    def _read_battery(self, entity: str, previous: int | None) -> int | None:
+        try:
+            resp = self.session.get(f"{config.ha_url}/api/states/{entity}", timeout=self._BATTERY_TIMEOUT)
             if resp.status_code != 200:
                 logger.error("Battery fetch HTTP %s", resp.status_code)
-                return cached  # return stale on error
+                return previous
             state = resp.json().get("state")
             if state is not None:
                 level = float(state)
                 if 0 <= level <= 100:
-                    self._batteries[entity] = (now, int(level))
                     return int(level)
         except Exception as exc:
             logger.warning("Battery fetch error: %s", exc)
-        return cached
+        return previous
 
     def _best_effort(self, what: str, call, *args) -> None:
         if not self.available:

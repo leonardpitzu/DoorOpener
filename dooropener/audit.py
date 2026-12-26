@@ -12,6 +12,7 @@ import stat
 import tempfile
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from config import get_current_time
@@ -22,6 +23,13 @@ _BYTES_PER_ENTRY = 250  # generous estimate, to read just enough of the file's t
 _PRUNE_EVERY = 3600.0  # seconds: how often old entries are looked for, besides when the file is full
 _FILL_AFTER_PRUNE = 0.9  # a full log is trimmed to this share of max_bytes, not rewritten on every entry
 _OLD_ROTATIONS = 9
+_REPEAT_EVERY = 60.0  # seconds: how often one client's repeated entry is written (see record_repeated)
+
+
+@dataclass(slots=True)
+class _Repeat:
+    written_at: float  # monotonic
+    skipped: int = 0
 
 
 class AuditLog:
@@ -35,6 +43,7 @@ class AuditLog:
         os.makedirs(os.path.dirname(path) or ".", mode=0o700, exist_ok=True)
         self._size = 0
         self._pruned_at = 0.0
+        self._repeats: dict[tuple[str, str], _Repeat] = {}  # (status, ip) -> its last entry
         with self.lock:
             self._fold_old_rotations()
             # The log exists from the start, private: it names people and their addresses.
@@ -57,9 +66,29 @@ class AuditLog:
             if self._size > self.max_bytes or time.monotonic() - self._pruned_at > _PRUNE_EVERY:
                 self.prune()
 
+    def record_repeated(self, ip: str, session_id: str | None, user: str, status: str, details: str) -> None:
+        """Like :meth:`record`, for what a client can cause without limit, such as requests while blocked.
+
+        Written at most once per ``_REPEAT_EVERY`` for each client and status; the next
+        entry says how many were left out. The log is circular, so one line per request
+        would let anyone push out the record of who opened what.
+        """
+        now = time.monotonic()
+        with self.lock:
+            last = self._repeats.get((status, ip))
+            if last and now - last.written_at < _REPEAT_EVERY:
+                last.skipped += 1
+                return
+            self._repeats[(status, ip)] = _Repeat(written_at=now)
+            if last and last.skipped:
+                details += f" (+{last.skipped} more not logged)"
+            self.record(ip, session_id, user, status, details)
+
     def prune(self) -> int:
         """Drop the entries older than the retention, then the oldest until the log fits. Returns how many."""
         with self.lock:
+            forget = time.monotonic() - _PRUNE_EVERY
+            self._repeats = {k: r for k, r in self._repeats.items() if r.written_at > forget}
             lines = self._read_lines()
             cutoff = get_current_time() - self.retention
             kept = [line for line in lines if _parse(line) and not _older_than(line, cutoff)]

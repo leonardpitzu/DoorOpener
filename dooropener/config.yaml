@@ -1,5 +1,5 @@
 name: DoorOpener
-version: "3.1.1"
+version: "3.1.2"
 slug: dooropener
 description: >-
   A PIN keypad that opens your doors through Home Assistant: a door, a barrier,
@@ -10,7 +10,6 @@ url: https://github.com/leonardpitzu/DoorOpener
 arch:
   - aarch64
   - amd64
-  - armv7
 startup: application
 boot: auto
 # The admin panel inside Home Assistant (Open Web UI, or the sidebar entry the

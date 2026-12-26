@@ -203,6 +203,18 @@ def _error(message: str, code: int, **extra):
     return jsonify({"status": "error", "message": message, **extra}), code
 
 
+# Everything the keypad says about a try, whatever is being opened. A wrong PIN, a
+# refused one, a blocked keypad and a failure get the same answer, so the public
+# side never tells what is behind it or whether that works; the audit log does.
+OPENED = "OPENED"
+NOT_OPENED = "NOT OPENED"
+_OPENING_ENDPOINTS = ("open_door", "open_chosen_door")
+
+
+def _not_opened(code: int = 401):
+    return _error(NOT_OPENED, code)
+
+
 @app.errorhandler(RequestEntityTooLarge)
 def _too_large(_e):
     return _error("Request body too large", 413)
@@ -227,11 +239,15 @@ def _user_conflict(e):
 def _users_store_unavailable(e):
     # A corrupt users.json is left untouched rather than read as "no users".
     logger.error("User store unavailable: %s", e)
+    if request.endpoint in _OPENING_ENDPOINTS:
+        return _not_opened()
     return _error("User store unavailable (corrupt or unreadable); nothing was changed", 503)
 
 
 @app.errorhandler(InternalServerError)
 def _internal_error(_e):
+    if request.endpoint in _OPENING_ENDPOINTS:
+        return _not_opened()
     return _error("Internal server error", 500)
 
 
@@ -466,11 +482,6 @@ def open_door():
     """
     ip, session_id = client_identity()
 
-    blocked_until = rate_limiter.pin_blocked_until(ip, session_id)
-    if blocked_until:
-        audit_log.record(ip, session_id, "UNKNOWN", "BLOCKED", f"Blocked for {_minutes_until(blocked_until)} more min")
-        return _blocked(blocked_until)
-
     body = _json_body()
     pin = body.get("pin")
     if pin is None:
@@ -478,8 +489,14 @@ def open_door():
     targets = _requested_doors(body.get("doors"))
     if targets is None:
         return _error("Unknown door", 400)
+
+    blocked_until = rate_limiter.pin_blocked_until(ip, session_id)
+    if blocked_until:
+        audit_log.record_repeated(ip, session_id, "UNKNOWN", "BLOCKED",
+                                  f"Blocked for {_minutes_until(blocked_until)} more min")
+        return _not_opened()  # not that it is blocked: a guesser would only wait it out
     if not is_valid_pin(pin):
-        return _wrong_pin(ip, session_id, "INVALID_FORMAT", "Invalid PIN format", 400)
+        return _wrong_pin(ip, session_id, "INVALID_FORMAT", "Invalid PIN format")
 
     now = get_current_time()
     _retire_finished_guests(now)
@@ -490,11 +507,13 @@ def open_door():
         if not doors:
             refusal = NOT_ALLOWED
     if refusal:
-        return _refuse(ip, session_id, user, refusal, targets, now)
+        return _refuse(ip, session_id, user, refusal, targets)
 
     rate_limiter.pin_succeeded(ip, session_id)
     if len(doors) == 1:
         response = make_response(_open(doors[0], user, ip, session_id))
+        if response.status_code != 200:
+            return response  # without the phone cookie, which would tell the PIN was right
     else:
         response = jsonify({
             "status": "choose",
@@ -515,7 +534,7 @@ def open_chosen_door():
     door = config.door(str(body.get("door") or ""))
     user = passes.redeem(str(body.get("pass") or ""), door.id if door else "", session_id)
     if user is None or door is None:
-        return _error("Too late: enter the PIN again.", 410)
+        return _not_opened(410)
     return _open(door, user, ip, session_id)
 
 
@@ -533,58 +552,20 @@ def _doors_for(user: str, targets: tuple[config.Door, ...]) -> tuple[config.Door
     return tuple(door for door in (targets or config.doors) if door.id in allowed)
 
 
-def _refuse(ip: str, session_id: str, user: str | None, reason: str, targets, now: datetime):
-    """Answer a refused PIN: like any wrong PIN, unless its owner's phone asks.
+def _refuse(ip: str, session_id: str, user: str | None, reason: str, targets):
+    """Answer a refused PIN like any wrong one: anything else would say it exists.
 
-    A PIN refused for its schedule, its dates, its uses or its door is still a
-    PIN that exists, and a stranger must not learn that. A phone that has opened
-    with this same user's PIN before gets the plain reason instead, and the try
-    does not count against it.
+    Its schedule, dates, uses or doors said no; the audit log has which. From a
+    phone that opened with this same user's PIN before, the try does not count:
+    a child at the door too early must not block the whole household's address.
     """
     where = f" ({_names(targets)})" if targets else ""
     if user is not None and not config.test_mode:
         _in_background(ha_client.access_refused, user, reason, [door.id for door in targets])
     if user is not None and _phone_knows(user):
-        message = _plain_refusal(user, reason, targets, now)
-        audit_log.record(ip, session_id, user, reason, f"{message} (told to a phone that opened before){where}")
-        return jsonify({"status": "refused", "message": message}), 403
-    return _wrong_pin(ip, session_id, reason, "Invalid PIN", 401, user=user or "UNKNOWN",
-                      details="Invalid PIN" + where)
-
-
-def _plain_refusal(user: str, reason: str, targets, now: datetime) -> str:
-    rules = users_store.profile(user)["access"] or {}
-    if reason == access.OUTSIDE_SCHEDULE:
-        upcoming = access.next_window(rules, now)
-        return f"Not now. You can open again {_when(upcoming, now)}." if upcoming else \
-            "Not now, and this PIN has no times left to open."
-    if reason == access.NOT_YET_VALID:
-        return f"Not yet. This PIN works from {_when(datetime.fromisoformat(rules['valid_from']), now)}."
-    if reason == access.EXPIRED:
-        until = rules.get("valid_until")
-        return f"This PIN expired on {_date(datetime.fromisoformat(until))}." if until else "This PIN has expired."
-    if reason == access.USED_UP:
-        return "This PIN has been used up."
-    if reason == NOT_ALLOWED:
-        return f"This PIN can't open {_names(targets)}." if targets else "This PIN can't open any door yet."
-    return "This PIN is switched off."
-
-
-def _when(moment: datetime, now: datetime) -> str:
-    """'today at 13:00', 'tomorrow at 07:00', 'on Monday at 07:00', or a date further out."""
-    days = (moment.date() - now.replace(tzinfo=None).date()).days
-    at = moment.strftime("%H:%M")
-    if days == 0:
-        return f"today at {at}"
-    if days == 1:
-        return f"tomorrow at {at}"
-    if 1 < days < 7:
-        return f"on {moment.strftime('%A')} at {at}"
-    return f"on {_date(moment)} at {at}"
-
-
-def _date(moment: datetime) -> str:
-    return f"{moment.strftime('%a')} {moment.day} {moment.strftime('%b')}"
+        audit_log.record(ip, session_id, user, reason, f"The user's own phone, not counted{where}")
+        return _not_opened()
+    return _wrong_pin(ip, session_id, reason, "Invalid PIN" + where, user=user or "UNKNOWN")
 
 
 def _phone_knows(user: str) -> bool:
@@ -610,21 +591,16 @@ def _retire_finished_guests(now: datetime) -> None:
         audit_log.record("DoorOpener", None, user, "SWITCHED_OFF", f"Guest switched off: {why}")
 
 
-def _wrong_pin(ip: str, session_id: str, status: str, message: str, code: int, user: str = "UNKNOWN",
-               details: str | None = None):
-    details = details or message
+def _wrong_pin(ip: str, session_id: str, status: str, details: str, user: str = "UNKNOWN"):
+    """Count and log a refused try. *details* is for the audit log only."""
     blocked_until = rate_limiter.pin_failed(ip, session_id)
     _count_failure(ip, session_id)
     if not blocked_until:
         audit_log.record(ip, session_id, user, status, details)
-        return _error(message, code)
+        return _not_opened()
     minutes = _minutes_until(blocked_until)
     audit_log.record(ip, session_id, user, status, f"{details}; blocked for {minutes} min")
-    return _error(
-        f"{message}. Too many failed attempts: try again in {minutes} min.",
-        code,
-        blocked_until=blocked_until.timestamp(),
-    )
+    return _not_opened()
 
 
 def _open(door: config.Door, user: str, ip: str, session_id: str):
@@ -636,15 +612,13 @@ def _open(door: config.Door, user: str, ip: str, session_id: str):
             # A valid PIN that did not open the door belongs in the audit trail.
             logger.error("Opening %s failed: %s", door.name, e)
             audit_log.record(ip, session_id, user, "FAILURE", f"{door.name}: {e}")
-            return _error("Failed to contact Home Assistant", 502)
+            return _not_opened()
     note = _record_use(user)
     audit_log.record(ip, session_id, user, "SUCCESS", f"{door.name} opened{test}" + (f"; {note}" if note else ""))
     if not config.test_mode:
         _in_background(ha_client.door_opened, user, door)
-    # No name: the phone greets by the time of day, and a PIN seen over a shoulder
-    # does not also say whose it is.
-    return jsonify({"status": "success", "door": door.id,
-                    "message": f"{door.name} is opening" + (" (test mode)" if config.test_mode else "")})
+    # No name: a PIN seen over a shoulder does not also say whose it is.
+    return jsonify({"status": "success", "door": door.id, "message": OPENED})
 
 
 def _record_use(username: str) -> str | None:
@@ -666,8 +640,8 @@ def admin():
         return render_template("admin.html", notice="DoorOpener's admin panel is for Home Assistant "
                                                     "administrators."), 403
     if visitor is None and not config.public_admin:
-        return render_template("admin.html", notice="The admin panel is in Home Assistant: Settings → "
-                                                    "Apps → DoorOpener → Open Web UI."), 404
+        # Not where it is instead: this page is public.
+        return render_template("admin.html", notice="Not available here."), 404
     return render_template(
         "admin.html",
         csrf_token=_csrf_token(),
@@ -695,8 +669,8 @@ def admin_auth():
 
     blocked_until = rate_limiter.admin_ip.blocked_until(ip)
     if blocked_until:
-        audit_log.record(ip, session_id, "ADMIN", "ADMIN_BLOCKED",
-                         f"Blocked for {_minutes_until(blocked_until)} more min")
+        audit_log.record_repeated(ip, session_id, "ADMIN", "ADMIN_BLOCKED",
+                                  f"Blocked for {_minutes_until(blocked_until)} more min")
         return _blocked(blocked_until)
 
     body = _json_body()

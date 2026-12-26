@@ -8,7 +8,6 @@ const SHORTCUT_DOORS = PAGE.doors ? PAGE.doors.split('+') : null;
 let currentPin = '';
 let isSubmitting = false;
 let autoSubmitTimer = null;
-let blockCountdownTimer = null;
 let choiceTimer = null;
 let resultTimer = null;
 const RESULT_MS = 1200; // how long a result stays in the PIN box
@@ -116,21 +115,14 @@ function openDoor() {
     postJson('/open-door', body)
         .then(({ status, data }) => {
             if (status === 200 && data.status === 'success') {
-                celebrate(data.message);
+                celebrate();
             } else if (status === 200 && data.status === 'choose') {
                 showChoice(data);
-            } else if (status === 403 && data.status === 'refused') {
-                showRefused(data.message);
             } else {
-                if (data && data.blocked_until) {
-                    startBlockCountdown(data.blocked_until);
-                }
-                deny(data.message);
+                deny();
             }
         })
-        .catch(error => {
-            showStatus('Error: Could not connect to server', 'error');
-        })
+        .catch(deny)
         .finally(() => {
             // Clear the PIN once its result has been seen
             setTimeout(() => {
@@ -142,18 +134,16 @@ function openDoor() {
 }
 
 // The result shows in the PIN box for a moment, as on a phone's lock screen:
-// green when a door opens, red with a shake for a wrong PIN, amber for a PIN
-// that is right but not for now.
+// green when a door opens, red with a shake when none does.
 function showResult(state) {
     const display = document.getElementById('pinDisplay');
-    display.classList.remove('is-granted', 'is-denied', 'is-refused');
+    display.classList.remove('is-granted', 'is-denied');
     display.classList.add('is-' + state);
     clearTimeout(resultTimer);
     resultTimer = setTimeout(() => display.classList.remove('is-' + state), RESULT_MS);
 }
 
-function celebrate(message) {
-    showStatus(greeting() + ' · ' + message, 'success');
+function celebrate() {
     showResult('granted');
     playSuccessSound();
     if (window.navigator.vibrate) {
@@ -163,8 +153,8 @@ function celebrate(message) {
     showAccessGrantedPopup();
 }
 
-function deny(message) {
-    showStatus('Error: ' + message, 'error');
+// Not opened, for whatever reason: a wrong PIN, a block and a failure look the same.
+function deny() {
     showResult('denied');
     playFailureSound();
     showAccessDeniedPopup();
@@ -172,13 +162,6 @@ function deny(message) {
         // Enhanced failure vibration pattern: strong buzz with pauses
         window.navigator.vibrate([200, 100, 200, 100, 300]);
     }
-}
-
-// The PIN is right but not for now (its owner's phone gets told why): calm, not an alarm.
-function showRefused(message) {
-    showStatus(message, 'refused', false, 7000);
-    showResult('refused');
-    if (window.navigator.vibrate) window.navigator.vibrate(120);
 }
 
 // --- Several doors: one tile each, for as long as the pass lasts ---
@@ -239,16 +222,16 @@ function chooseDoor(pass, doorId, tiles) {
     postJson('/open-door/choice', { pass: pass, door: doorId })
         .then(({ status, data }) => {
             closeChoice();
-            if (status === 200 && data.status === 'success') celebrate(data.message);
-            else deny(data.message);
+            if (status === 200 && data.status === 'success') celebrate();
+            else deny();
         })
         .catch(() => {
             closeChoice();
-            showStatus('Error: Could not connect to server', 'error');
+            deny();
         });
 }
 
-function showStatus(message, type, persistent, duration) {
+function showStatus(message, type) {
     const toastContainer = document.getElementById('toast-container');
     const toast = document.createElement('div');
     toast.className = 'toast ' + type;
@@ -257,44 +240,10 @@ function showStatus(message, type, persistent, duration) {
     setTimeout(() => {
         toast.classList.add('show');
     }, 10);
-    if (!persistent) {
-        setTimeout(() => {
-            toast.classList.remove('show');
-            setTimeout(() => toast.remove(), 500);
-        }, duration || 3500);
-    }
-}
-
-function startBlockCountdown(blockedUntilEpoch) {
-    try {
-        const container = document.getElementById('toast-container');
-        if (!container || !blockedUntilEpoch) return;
-        let el = document.getElementById('block-toast');
-        if (!el) {
-            el = document.createElement('div');
-            el.id = 'block-toast';
-            el.className = 'toast error';
-            container.appendChild(el);
-            // Animate in
-            setTimeout(() => el.classList.add('show'), 10);
-        }
-        const update = () => {
-            const now = Date.now() / 1000;
-            const remaining = Math.max(0, Math.ceil(blockedUntilEpoch - now));
-            const mins = Math.floor(remaining / 60);
-            const secs = remaining % 60;
-            el.textContent = `Too many attempts. Try again in ${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-            if (remaining <= 0) {
-                clearInterval(blockCountdownTimer);
-                blockCountdownTimer = null;
-                el.classList.remove('show');
-                setTimeout(() => el.remove(), 500);
-            }
-        };
-        if (blockCountdownTimer) clearInterval(blockCountdownTimer);
-        blockCountdownTimer = setInterval(update, 1000);
-        update();
-    } catch (e) { }
+    setTimeout(() => {
+        toast.classList.remove('show');
+        setTimeout(() => toast.remove(), 500);
+    }, 3500);
 }
 
 function updateBatteryLevel(level) {
@@ -425,7 +374,7 @@ function playFailureSound() {
     } catch (e) { }
 }
 
-// Show Matrix-style ACCESS DENIED popup
+// Show the Matrix-style NOT OPENED popup
 function showAccessDeniedPopup() {
     const popup = document.getElementById('accessDeniedPopup');
     if (popup) {
@@ -442,7 +391,7 @@ function showAccessDeniedPopup() {
     }
 }
 
-// Show Matrix-style ACCESS GRANTED popup
+// Show the Matrix-style OPENED popup
 function showAccessGrantedPopup() {
     const popup = document.getElementById('accessGrantedPopup');
     if (popup) {

@@ -27,15 +27,14 @@
             {% for door in targets %}<span class="door-tag">{{ icon(door.icon) }}{{ door.name }}</span>{% endfor %}
         </div>
         {% endif %}
-        <!-- Matrix-style ACCESS DENIED popup -->
+        <!-- Matrix-style result popups: the same words whatever is opened, and no reasons -->
         <div id="accessDeniedPopup"
             style="display:none; position:absolute; top:-60px; left:50%; transform:translateX(-50%); z-index:10; background:rgba(0,0,0,0.95); color:#ff0000; font-family:'Courier New',monospace; font-size:2rem; padding:18px 36px; border-radius:14px; box-shadow:0 8px 32px 0 rgba(255, 0, 0, 0.18),0 2px 16px 0 rgba(0,0,0,0.3); border:2px solid #ff0000; letter-spacing:2px; text-shadow:0 0 8px #ff0000,0 0 2px #ff0000; pointer-events:none; opacity:0; transition:opacity 0.35s, top 0.35s;">
-            ACCESS DENIED
+            NOT OPENED
         </div>
-        <!-- Matrix-style ACCESS GRANTED popup -->
         <div id="accessGrantedPopup"
             style="display:none; position:absolute; top:-60px; left:50%; transform:translateX(-50%); z-index:10; background:rgba(0,0,0,0.95); color:#00ff88; font-family:'Courier New',monospace; font-size:2rem; padding:18px 36px; border-radius:14px; box-shadow:0 8px 32px 0 rgba(0, 255, 136, 0.18),0 2px 16px 0 rgba(0,0,0,0.3); border:2px solid #00ff88; letter-spacing:2px; text-shadow:0 0 8px #00ff88,0 0 2px #00ff88; pointer-events:none; opacity:0; transition:opacity 0.35s, top 0.35s;">
-            ACCESS GRANTED
+            OPENED
         </div>
         <!-- PIN display: dots while typing, then the result for a moment -->
         <div id="pinDisplay" class="pin-display">

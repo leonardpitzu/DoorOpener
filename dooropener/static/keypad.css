@@ -352,12 +352,6 @@ body #toast-container {
     animation: shake 0.4s cubic-bezier(.36, .07, .19, .97) both;
 }
 
-.pin-display.is-refused {
-    background: rgba(240, 165, 0, 0.4);
-    border-color: rgba(212, 143, 0, 0.95);
-    color: #7a5200;
-}
-
 @media (prefers-reduced-motion: reduce) {
     .pin-display.is-denied {
         animation: none;
@@ -662,9 +656,4 @@ body #toast-container {
     background: rgba(255, 255, 255, 0.4);
     font: inherit;
     cursor: pointer;
-}
-
-/* A PIN that is right, but not for now: told to its owner's phone */
-.toast.refused {
-    background: #d48f00;
 }

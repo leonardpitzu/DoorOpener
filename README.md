@@ -7,12 +7,12 @@ off when their stay ends. Strangers who guess PINs are blocked and you get an
 alert.
 
 [![CI](https://github.com/leonardpitzu/DoorOpener/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/leonardpitzu/DoorOpener/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-3.1.0-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-3.1.2-blue?style=flat-square)
 ![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue?style=flat-square)
 
-![The keypad on a phone: entering a PIN; a PIN for two doors offering Barrier and Door; and on the barrier's shortcut page, the owner's phone told "This PIN can't open Barrier."](docs/keypad.webp)
+![The keypad on a phone: entering a PIN; a PIN for two doors offering Barrier and Door; and a red box saying NOT OPENED](docs/keypad.webp)
 
-*The keypad: a PIN for two doors offers both; on the barrier's shortcut link, the owner of a door-only PIN is told why it doesn't open.*
+*The keypad: a PIN for two doors offers both; anything that does not open says only that.*
 
 ![The admin panel: users with their doors, schedules and guest dates; and adding a guest until the end of day 3](docs/admin.webp)
 
@@ -58,10 +58,10 @@ alert.
   list for next time.
   - One use is one visit: openings within 15 minutes count once (barrier in,
     door, barrier out).
-- **Discreet.** The keypad says "Good evening", never whose PIN it was.
-  - A refused PIN looks like any wrong one to a stranger.
-  - Only its owner's own phone is told why, for example "Not now. You can open
-    again tomorrow at 07:00.", so a child isn't left guessing.
+- **Discreet.** The keypad says "OPENED" or "NOT OPENED", never whose PIN it was
+  or what went wrong.
+  - A PIN outside its hours, a wrong one, a blocked keypad and an unreachable
+    Home Assistant all look the same. The audit log has the reason.
 - **Brute-force protection.** Per-device and per-browser blocks that double
   with each repeat, plus an alert in Home Assistant when wrong PINs pile up. It
   never locks out the people with the right PIN.
@@ -84,6 +84,7 @@ Docker container anywhere on your network that can reach Home Assistant.
 | | Home Assistant app | Standalone container |
 |---|---|---|
 | **Runs on** | Home Assistant OS or Supervised, from the app store | Any Docker host |
+| **Architectures** | arm64 (Raspberry Pi 4 and 5) and x86-64 | arm64 and x86-64 |
 | **Reaches Home Assistant** | Through the Supervisor: nothing to set up | `ha_url` and a long-lived access token |
 | **Configured in** | The app's **Configuration** tab | `data/options.json`, plus a few environment variables |
 | **Admin panel** | Inside Home Assistant (**Open Web UI**, or the sidebar), behind its login. Optionally also on the keypad port, with a password | On the keypad port at `/admin`, behind `admin_password` (required) |
@@ -96,8 +97,8 @@ Docker container anywhere on your network that can reach Home Assistant.
 
 **Without any Home Assistant**, the standalone container starts anyway. The
 keypad, PINs, schedules, guests, admin panel and audit log all work, but no door
-opens. Each attempt says "Failed to contact Home Assistant", and the log says
-"No Home Assistant configured". Turn on test mode to try everything out without
+opens. Each attempt says "NOT OPENED", and the audit log says "No Home
+Assistant configured". Turn on test mode to try everything out without
 a door.
 
 ## Install as a Home Assistant app
@@ -431,7 +432,7 @@ The host name in `ha_url` must be one of the names on that certificate.
 
 Enter a PIN. It goes through by itself once you stop typing (on a computer,
 Enter sends it at once), and the PIN box shows the result: green when a door
-opens, red for a wrong PIN, amber for a PIN that is right but not for now.
+opens, red when none does.
 
 - **One door:** if the PIN may open one door, that door opens.
 - **Several doors:** if it may open several, a tile for each appears for 30
@@ -443,8 +444,10 @@ opens, red for a wrong PIN, amber for a PIN that is right but not for now.
   - Add a shortcut to the home screen and it becomes an icon of its own, named
     after its doors.
   - On Android, a long press on the main icon offers each door.
-- **What it says:** it greets by the time of day on the phone, never by name,
-  and shows each door's battery level when the door has a sensor.
+- **What it says:** "OPENED" or "NOT OPENED", whatever is being opened. A wrong
+  PIN and a failure behind the keypad look the same; the audit log has the
+  reason. The tiles greet by the time of day on the phone, never by name, and
+  show each door's battery level when the door has a sensor.
 
 ### Users and guests
 
@@ -479,13 +482,10 @@ through the barrier at 13:29 can still open the door at 13:31. Times are the
 door's local time.
 
 **Refusals:**
-- Outside its window, a PIN is answered like any wrong PIN, so a stranger cannot
-  tell it exists.
-- A phone that has opened a door with that same user's PIN is told why, and
-  those tries do not count as wrong ones:
-  - "Not now. You can open again tomorrow at 07:00."
-  - "This PIN expired on Sun 9 Nov."
-  - "This PIN can't open Barrier."
+- Outside its window, a PIN is answered like any wrong PIN, on every phone, so
+  nobody can tell it exists. The audit log has whose it was and why.
+- From a phone that has opened a door with that same user's PIN, those tries do
+  not count as wrong ones: a child home too early does not block the household.
 - A new PIN makes DoorOpener forget the phones that knew the old one.
 
 ### The audit log
@@ -495,7 +495,8 @@ door, and the result. That includes wrong PINs, blocks, refusals with their
 reason, guests switched off, and admin actions.
 
 The log is circular. It keeps the last 180 days and at most 5 MB, and the oldest
-entries make room for new ones.
+entries make room for new ones. Requests from a blocked address are written once
+a minute, with a count of the rest, so they cannot push out the real entries.
 
 ## Home Assistant events
 
@@ -521,7 +522,9 @@ mode sends neither events nor alerts.
 | **Growing blocks** | The first block lasts `block_time_minutes`, and each repeat doubles it, up to 24 hours. A correct PIN resets it |
 | **Admin login limits** | Per IP address, with the same backoff, after `session_max_attempts` wrong passwords |
 | **Alerts, not lockouts** | `max_global_attempts_per_hour` wrong PINs within an hour raise a Home Assistant notification. A lockout for everyone would hand an attacker a way to keep you out |
-| **No PIN oracle** | A disabled PIN, one outside its window, or one for another door is answered and counted like any wrong PIN. Only the owner's own phone, holding a signed cookie that a new PIN invalidates, is told why |
+| **No PIN oracle** | A disabled PIN, one outside its window, or one for another door is answered and counted like any wrong PIN. From the owner's own phone, holding a signed cookie that a new PIN invalidates, it does not count |
+| **No word about blocks** | A blocked keypad answers like a wrong PIN, even to the right one, so a guesser is not told that tries stopped counting |
+| **Nothing about the backend** | A right PIN that could not open, because Home Assistant is down or refuses, gets the same answer as a wrong one. No public page names Home Assistant |
 | **One-time door choice** | The tiles' pass is kept on the server: it works once, from the browser that entered the PIN, for 30 seconds |
 | **Hashed PINs** | `users.json` holds scrypt hashes, never PINs, keyed with the PIN key: a copy of `users.json` alone cannot be searched for PINs (scrypt alone would give a 4-digit PIN away in minutes). Older stores are converted on load, without any PIN changing |
 | **Missing PIN key** | DoorOpener refuses to use `users.json` without its PIN key, or with another one, rather than make a new key and void every PIN |
@@ -619,6 +622,12 @@ which needs the backup's password if it is protected.
 
 ## Upgrading
 
+- **3.1.2**: `/open-door` answers `401` "NOT OPENED" when Home Assistant fails
+  (was `502`) or the users cannot be read (was `503`). Watch the audit log or the
+  container's log for those, not the status code.
+  - A blocked keypad answers the same (was `429` with `blocked_until`), and so
+    does a PIN refused on its owner's phone (was `403` with the reason).
+  - 32-bit ARM (`armv7`) is no longer supported: arm64 and x86-64 only.
 - **3.1**
   - **The PIN key.** On the first start DoorOpener creates `pin_key` next to
     `users.json` and keys the stored PINs with it. No PIN changes. From then on,
@@ -654,7 +663,7 @@ Every error is JSON: `{"status": "error", "message": "..."}`.
 |---|---|---|
 | `GET` | `/` | The keypad |
 | `GET` | `/<door>[+<door>...]` | A shortcut page for those doors |
-| `POST` | `/open-door` | `{"pin": "...", "doors": [...]}`, with `doors` sent only from a shortcut page. One door: opened, `{"status": "success", "door": "..."}`. Several: `{"status": "choose", "pass": "...", "doors": [...]}`. Refused on the owner's phone: `403 {"status": "refused", "message": "..."}` |
+| `POST` | `/open-door` | `{"pin": "...", "doors": [...]}`, with `doors` sent only from a shortcut page. One door: opened, `{"status": "success", "door": "...", "message": "OPENED"}`. Not opened, for a wrong PIN, a block and a failure alike: `401 {"status": "error", "message": "NOT OPENED"}`. Several: `{"status": "choose", "pass": "...", "doors": [...]}`. |
 | `POST` | `/open-door/choice` | `{"pass": "...", "door": "..."}`: the tile picked, within 30 s, from the same browser |
 | `GET` | `/battery?door=<id>` | A door's battery level: `{"level": 85}`, or `null` |
 | `GET` | `/manifest.webmanifest[?to=<doors>]` | The web app manifest, or a shortcut's own |
@@ -702,7 +711,7 @@ administrators get in. Requests that change something carry an `X-CSRF-Token`.
 | `dooropener/access.py` | When a PIN works: a guest's dates and uses (counted per visit), schedules |
 | `dooropener/users_store.py` | Users in one JSON file, written atomically: hashed PINs, doors, rules, visits, guests switched off |
 | `dooropener/passes.py` | The 30-second pass between a PIN for several doors and the tile picked |
-| `dooropener/phones.py` | The signed cookie that recognises a user's own phone |
+| `dooropener/phones.py` | The signed cookie that recognises a user's own phone, whose refused tries do not count |
 | `dooropener/security.py` | Blocks with backoff, the brute-force alarm, client identity, security headers, trusted proxies |
 | `dooropener/pins.py` | PIN rules, hashing and the PIN key, admin password hashes (`python pins.py hash-password`), the generator |
 | `dooropener/audit.py` | The circular audit log |
@@ -734,8 +743,8 @@ bandit -q -r dooropener/
 ```
 
 CI (`.github/workflows/ci.yml`) runs these on every push and pull request, and
-builds both images: the standalone `Dockerfile.dev` and the app's own
-`dooropener/Dockerfile`. Dependabot proposes dependency updates monthly.
+builds and starts both images, the standalone `Dockerfile.dev` and the app's own
+`dooropener/Dockerfile`, on arm64 and x86-64. Dependabot proposes dependency updates monthly.
 
 A release is a pull request to `master` that bumps `version` in
 `dooropener/config.yaml`. Home Assistant offers the update once it is merged.

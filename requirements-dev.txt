@@ -1,7 +1,7 @@
 -r dooropener/requirements.txt
-pytest==9.0.2
-pytest-cov==7.0.0
-ruff==0.15.1
-bandit==1.9.3
+pytest==9.2.0
+pytest-cov==7.1.0
+ruff==0.17.8
+bandit==1.9.4
 trustme==1.2.1
-PyYAML==6.0.3
+PyYAML==6.0.5

@@ -1,13 +1,12 @@
-"""Phones that have opened a door before, so the keypad may tell their owner why not.
+"""Phones that have opened a door before, so their owner's early tries don't count as guesses.
 
-To a stranger, a PIN refused for its schedule, its end date or its door looks
-like any wrong PIN: anything else would say the PIN exists. Its owner, though,
-deserves a plain answer ("Not now. You can open again tomorrow at 07:00").
+A PIN refused for its schedule, its end date or its door is answered like any
+wrong PIN. Counting it like one would let a child who comes home too early
+block the address the whole household shares.
 
 After a successful opening the browser gets a signed cookie naming the user and
 the user's phone key. A later refusal of that same user's PIN, from a browser
-holding that cookie, gets the plain answer and does not count as a wrong try. A
-new PIN, or deleting the user, changes the key and so forgets every phone.
+holding that cookie, does not count as a wrong try. A new PIN, or deleting the user, changes the key and so forgets every phone.
 """
 
 from itsdangerous import BadSignature, URLSafeSerializer

@@ -23,6 +23,11 @@ def _fresh_client(app_module):
     return app_module.app.test_client()
 
 
+def _last_status(app_module):
+    entries = app_module.audit_log.tail()
+    return entries[-1]["status"] if entries else None
+
+
 def _try(client, pin, **headers):
     return client.post("/open-door", json={"pin": pin}, headers=headers)
 
@@ -31,14 +36,16 @@ def test_forged_x_forwarded_for_does_not_dodge_the_ip_block(app_module):
     # trusted_proxies defaults to 0: the header is ignored and the socket address counts.
     codes = [_try(_fresh_client(app_module), "9999", **{"X-Forwarded-For": f"10.0.{i}.1"}).status_code
              for i in range(config.MAX_ATTEMPTS + 1)]
-    assert codes[-1] == 429
+    assert set(codes) == {401}
+    assert _last_status(app_module) == "BLOCKED"
 
 
 def test_rotating_headers_does_not_dodge_the_ip_block(app_module):
     agents = (f"Mozilla/5.0 build {i}" for i in itertools.count())
     codes = [_try(_fresh_client(app_module), "9999", **{"User-Agent": next(agents), "Accept-Language": "x"}).status_code
              for _ in range(config.MAX_ATTEMPTS + 1)]
-    assert codes[-1] == 429
+    assert set(codes) == {401}
+    assert _last_status(app_module) == "BLOCKED"
 
 
 @pytest.mark.parametrize("agent", [
@@ -57,20 +64,20 @@ def test_a_disabled_pin_is_just_a_wrong_pin(app_module):
 
     assert [r.status_code for r in responses] == [401] * config.SESSION_MAX_ATTEMPTS
     assert responses[0].get_json()["message"] == _try(_fresh_client(app_module), "0000").get_json()["message"]
-    assert "blocked_until" in responses[-1].get_json()  # it counted
-    assert _try(client, "2468").status_code == 429
+    assert _try(client, "2468").get_json() == responses[0].get_json()
+    assert _last_status(app_module) == "BLOCKED"  # they counted
     entries = app_module.audit_log.tail()
     assert any(e["status"] == "DISABLED" and e["user"] == "bob" for e in entries)
 
 
 def test_unicode_digits_are_an_invalid_format_not_a_crash(app_module):
     r = _try(_fresh_client(app_module), "١٣٥٧")  # Arabic-Indic 1357
-    assert r.status_code == 400
-    assert r.get_json()["message"] == "Invalid PIN format"
+    assert r.status_code == 401
+    assert r.get_json()["message"] == "NOT OPENED"
 
 
 def test_wrong_pins_do_not_reveal_how_many_tries_are_left(app_module):
-    assert _try(_fresh_client(app_module), "0000").get_json()["message"] == "Invalid PIN"
+    assert _try(_fresh_client(app_module), "0000").get_json() == {"status": "error", "message": "NOT OPENED"}
 
 
 def test_the_global_threshold_alerts_but_never_locks_anyone_out(app_module, monkeypatch):
@@ -109,7 +116,7 @@ def test_home_assistant_failures_reach_the_audit_log(app_module, monkeypatch):
     monkeypatch.setattr(config, "test_mode", False)
     with patch.object(app_module.ha_client.session, "post", side_effect=requests.ConnectionError("http://ha:8123 down")):
         r = _try(_fresh_client(app_module), "1357")
-    assert r.status_code == 502
+    assert r.status_code == 401
     entry = app_module.audit_log.tail()[-1]
     assert entry["status"] == "FAILURE" and entry["user"] == "alice"
     assert entry["details"] == "Door: Home Assistant unreachable (ConnectionError)"  # no URL leaked
@@ -129,7 +136,7 @@ def test_a_failed_notification_never_raises(app_module, caplog):
     assert "Could not send Home Assistant notification" in caplog.text
 
 
-def test_an_unreadable_user_store_is_a_503_and_changes_nothing(app_module, monkeypatch):
+def test_an_unreadable_user_store_opens_nothing_and_says_no_more(app_module, monkeypatch):
     from users_store import UsersStore, UsersStoreError
 
     def unreadable(self, pin, now):
@@ -137,5 +144,53 @@ def test_an_unreadable_user_store_is_a_503_and_changes_nothing(app_module, monke
 
     monkeypatch.setattr(UsersStore, "authorize", unreadable)
     r = _try(_fresh_client(app_module), "1357")
-    assert r.status_code == 503
-    assert r.get_json()["status"] == "error"
+    assert r.status_code == 401
+    assert r.get_json() == {"status": "error", "message": "NOT OPENED"}
+
+
+def _answer(response):
+    """All a client can see of an answer, bar its date and the session it was given."""
+    cookies = sorted(c.split("=")[0] for c in response.headers.getlist("Set-Cookie"))
+    headers = {k: v for k, v in response.headers.items() if k not in ("Set-Cookie", "Date")}
+    return response.status_code, response.data, headers, cookies
+
+
+def test_a_right_pin_that_could_not_open_looks_like_a_wrong_one(app_module, monkeypatch):
+    """Nothing public may tell that the backend failed, nor that the PIN was right."""
+    import requests
+
+    from users_store import UsersStore, UsersStoreError
+
+    monkeypatch.setattr(config, "test_mode", False)
+    wrong = _answer(_try(_fresh_client(app_module), "0000"))
+    with patch.object(app_module.ha_client.session, "post", side_effect=requests.Timeout("slow")):
+        assert _answer(_try(_fresh_client(app_module), "1357")) == wrong
+
+    def broken(error):
+        def authorize(self, pin, now):
+            raise error
+        return authorize
+
+    monkeypatch.setitem(app_module.app.config, "PROPAGATE_EXCEPTIONS", False)
+    for error in (UsersStoreError("corrupt"), RuntimeError("bug")):
+        monkeypatch.setattr(UsersStore, "authorize", broken(error))
+        assert _answer(_try(_fresh_client(app_module), "1357")) == wrong
+
+
+def test_the_public_side_never_names_what_is_behind_it(app_module):
+    client = _fresh_client(app_module)
+    static = [f"/static/{name}" for name in
+              ("keypad.js", "keypad.css", "admin.js", "admin.css", "service-worker.js", "manifest.webmanifest")]
+    for path in ["/", "/door", "/admin", "/manifest.webmanifest", "/service-worker.js", "/health", *static]:
+        body = client.get(path).get_data(as_text=True).lower()
+        assert "home assistant" not in body and "test mode" not in body, path
+
+
+def test_requests_while_blocked_do_not_flood_the_audit_log(app_module):
+    client = _fresh_client(app_module)
+    while _last_status(app_module) != "BLOCKED":
+        _try(client, "0000")
+    before = len(app_module.audit_log.tail())
+    for _ in range(50):
+        assert _try(client, "0000").status_code == 401
+    assert len(app_module.audit_log.tail()) == before
