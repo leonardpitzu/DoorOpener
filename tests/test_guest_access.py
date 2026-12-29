@@ -5,6 +5,7 @@ from unittest.mock import MagicMock
 import pytest
 
 import config
+from conftest import log_in_admin
 from ha_client import ACCESS_REFUSED_EVENT, DOOR_OPENED_EVENT
 
 WED_NOON = datetime(2026, 11, 11, 12, 0, tzinfo=config.TIMEZONE)
@@ -270,9 +271,7 @@ def test_the_admin_list_switches_off_finished_guests(client, app_module, clock):
 # The admin API
 # ---------------------------------------------------------------------------
 def _admin(client):
-    with client.session_transaction() as s:
-        s["admin_authenticated"] = True
-        s["admin_login_time"] = WED_NOON.isoformat()
+    log_in_admin(client)
 
 
 def test_users_and_their_doors_through_the_admin_api(client, app_module):

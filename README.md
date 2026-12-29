@@ -7,16 +7,16 @@ off when their stay ends. Strangers who guess PINs are blocked and you get an
 alert.
 
 [![CI](https://github.com/leonardpitzu/DoorOpener/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/leonardpitzu/DoorOpener/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-3.1.2-blue?style=flat-square)
+![Version](https://img.shields.io/badge/version-3.2.0-blue?style=flat-square)
 ![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue?style=flat-square)
 
 ![The keypad on a phone: entering a PIN; a PIN for two doors offering Barrier and Door; and a red box saying NOT OPENED](docs/keypad.webp)
 
 *The keypad: a PIN for two doors offers both; anything that does not open says only that.*
 
-![The admin panel: users with their doors, schedules and guest dates; and adding a guest until the end of day 3](docs/admin.webp)
+![The admin panel: users with their doors, schedules and guest dates; and the statistics, openings per day, hour, user and door](docs/admin.webp)
 
-*The admin panel: who may open what, and when; adding a friend as a guest for three days.*
+*The admin panel: who may open what, and when; and how often they did.*
 
 ## Contents
 
@@ -52,7 +52,7 @@ alert.
   PIN still decides what opens.
 - **People, not just PINs.** Tick the doors each user may open, and give them
   as many weekly time windows as needed. For example, the kids: weekdays
-  07:00–08:30 and 13:00–20:00, weekends 09:00–21:00.
+  07:00-08:30 and 13:00-20:00, weekends 09:00-21:00.
 - **Guests who leave on time.** A guest has an end date and, if you like, a
   number of uses. When either runs out, they are switched off and stay in the
   list for next time.
@@ -69,8 +69,11 @@ alert.
   PIN key, so a copy of the user file gives nobody a PIN, and nobody, the admin
   included, can read a PIN back. Standalone, the passwords and tokens can stay
   out of the configuration file, and the container never runs as root.
-- **An admin panel** for users, PINs (with a generator that avoids `1234`) and
-  the audit log. In Home Assistant it sits behind your Home Assistant login.
+- **An admin panel** for users, PINs (with a generator that avoids `1234`), the
+  audit log and its statistics. In Home Assistant it sits behind your Home
+  Assistant login.
+- **Nothing from the internet.** The pages load no library, font or image from
+  elsewhere: all of it is in this repository, and small enough to read.
 - **HTTPS served by DoorOpener itself.** Renewed certificates are picked up
   without a restart.
 - **Home Assistant events** for openings and refusals, to build automations on.
@@ -453,7 +456,7 @@ opens, red when none does.
 
 In the admin panel's **Users** tab:
 
-- **PIN:** 4 to 8 digits, unique per user. **🎲 Generate** picks one nobody has
+- **PIN:** 4 to 8 digits, unique per user. **Generate** picks one nobody has
   and nobody would guess first. PINs are stored hashed, so pass a PIN on when
   you create it; nobody can read it back.
 - **May open:** the doors this user may open.
@@ -468,10 +471,10 @@ For example:
 
 | Who | Set up as |
 |---|---|
-| The kids | Full-time, door only. Mon–Fri 07:00–08:30 and 13:00–20:00, Sat–Sun 09:00–21:00 |
+| The kids | Full-time, door only. Mon-Fri 07:00-08:30 and 13:00-20:00, Sat-Sun 09:00-21:00 |
 | A friend staying three days | Guest until the end of day 3, any number of uses |
-| A courier | Guest until Monday, 1 use, Monday 10:00–13:30 |
-| The cleaner | Guest until the end of the contract, Tuesdays 09:00–13:00 |
+| A courier | Guest until Monday, 1 use, Monday 10:00-13:30 |
+| The cleaner | Guest until the end of the contract, Tuesdays 09:00-13:00 |
 
 **When a guest is done** (end date passed or uses used up), they are switched
 off on their own. They stay in the list, marked expired or used up. Next time,
@@ -490,13 +493,23 @@ door's local time.
 
 ### The audit log
 
-The **Logs** tab lists every attempt: when, from which address, whose PIN, which
+The **Log** tab lists every attempt: when, from which address, whose PIN, which
 door, and the result. That includes wrong PINs, blocks, refusals with their
 reason, guests switched off, and admin actions.
 
 The log is circular. It keeps the last 180 days and at most 5 MB, and the oldest
 entries make room for new ones. Requests from a blocked address are written once
 a minute, with a count of the rest, so they cannot push out the real entries.
+
+If the log cannot be written (a full disk), the doors keep working and the
+entries go to the application log instead.
+
+### Statistics
+
+The **Statistics** tab counts the last 30 days of the log: openings per day, by
+hour of the day, by user and by door, plus the refused tries and the ones that
+had the right PIN but did not open. Tries made while blocked and in test mode are
+left out. Nothing extra is stored, so clearing the log clears the statistics too.
 
 ## Home Assistant events
 
@@ -517,10 +530,10 @@ mode sends neither events nor alerts.
 
 | Layer | What it does |
 |---|---|
-| **Per-device blocks** | An IP address is blocked after `max_attempts` wrong PINs. Keyed on the address alone, so changing headers buys nothing |
+| **Per-device blocks** | An IP address is blocked after `max_attempts` wrong PINs. Keyed on the address alone, so changing headers buys nothing. An IPv6 address counts as its /64 network, which one connection owns whole |
 | **Per-browser blocks** | A browser is blocked after `session_max_attempts` wrong PINs |
 | **Growing blocks** | The first block lasts `block_time_minutes`, and each repeat doubles it, up to 24 hours. A correct PIN resets it |
-| **Admin login limits** | Per IP address, with the same backoff, after `session_max_attempts` wrong passwords |
+| **Admin login limits** | Per IP address (IPv6: per /64 network), with the same backoff, after `session_max_attempts` wrong passwords |
 | **Alerts, not lockouts** | `max_global_attempts_per_hour` wrong PINs within an hour raise a Home Assistant notification. A lockout for everyone would hand an attacker a way to keep you out |
 | **No PIN oracle** | A disabled PIN, one outside its window, or one for another door is answered and counted like any wrong PIN. From the owner's own phone, holding a signed cookie that a new PIN invalidates, it does not count |
 | **No word about blocks** | A blocked keypad answers like a wrong PIN, even to the right one, so a guesser is not told that tries stopped counting |
@@ -531,7 +544,7 @@ mode sends neither events nor alerts.
 | **Admin password** | At least 12 characters, or stored as a scrypt hash; standalone it can come from a Docker secret instead of `options.json` |
 | **Private files** | `users.json`, `pin_key`, `secret_key` and the audit log are readable by their owner only; the standalone container runs as your user, never root |
 | **Admin inside Home Assistant** | In the app, the admin panel is reached through ingress, behind the Home Assistant login. Without `admin_password` it is not on the keypad port at all |
-| **Admin session expiry** | Checked on the server: 12 hours, or 30 days with "remember me", which bounds a stolen cookie |
+| **Short admin logins** | A password login lasts 15 minutes, kept on the server. Logging out, a restart or a new password ends every copy of its cookie |
 | **Startup checks** | DoorOpener refuses to start with an empty or default admin password, a guessable secret key, `ssl` on without a usable certificate, or doors that cannot work |
 | **HTTPS** | Served by DoorOpener itself; renewed certificates are picked up without a restart; slow clients get 15 seconds per request |
 | **Input limits** | PINs are 4 to 8 digits, and request bodies are capped at 64 KiB |
@@ -622,6 +635,13 @@ which needs the backup's password if it is protected.
 
 ## Upgrading
 
+- **3.2**
+  - **A door that cannot act says so.** Home Assistant accepts a call for an
+    entity that is missing or unavailable and does nothing. The keypad said
+    "OPENED"; now it says "NOT OPENED", and the audit log names the entity.
+  - **Admin logins last 15 minutes.** "Remember me" is gone. The panel inside
+    Home Assistant is not affected.
+  - The admin API answers `400` when `active` is not `true` or `false`.
 - **3.1.2**: `/open-door` answers `401` "NOT OPENED" when Home Assistant fails
   (was `502`) or the users cannot be read (was `503`). Watch the audit log or the
   container's log for those, not the status code.
@@ -671,6 +691,7 @@ Every error is JSON: `{"status": "error", "message": "..."}`.
 | `GET` | `/admin` | The admin panel |
 | `POST` | `/admin/auth`, `/admin/logout`; `GET` `/admin/check-auth` | Admin login on the keypad port |
 | `GET` | `/admin/logs` | The audit log |
+| `GET` | `/admin/stats` | The last 30 days, counted from it: `opened`, `opened_today`, `refused`, `failed`, `by_day`, `by_hour`, `by_user`, `by_door` |
 | `POST` | `/admin/logs/clear` | `{"mode": "all"}` or `{"mode": "test_only"}` |
 | `GET` | `/admin/users` | The users, with their `doors`, `access` rules and visits, and the configured `doors` |
 | `POST` | `/admin/users` | Create a user: `username`, `pin`, `doors`, optionally `access` |
@@ -712,9 +733,10 @@ administrators get in. Requests that change something carry an `X-CSRF-Token`.
 | `dooropener/users_store.py` | Users in one JSON file, written atomically: hashed PINs, doors, rules, visits, guests switched off |
 | `dooropener/passes.py` | The 30-second pass between a PIN for several doors and the tile picked |
 | `dooropener/phones.py` | The signed cookie that recognises a user's own phone, whose refused tries do not count |
-| `dooropener/security.py` | Blocks with backoff, the brute-force alarm, client identity, security headers, trusted proxies |
+| `dooropener/security.py` | Blocks with backoff, the brute-force alarm, admin logins, client identity, security headers, trusted proxies |
 | `dooropener/pins.py` | PIN rules, hashing and the PIN key, admin password hashes (`python pins.py hash-password`), the generator |
 | `dooropener/audit.py` | The circular audit log |
+| `dooropener/stats.py` | The statistics, counted from the audit log |
 | `dooropener/ha_client.py` | Home Assistant calls: opening doors, battery levels, events, logbook, alerts; skipped without Home Assistant |
 | `dooropener/ingress.py` | The admin panel inside Home Assistant (the app only) |
 | `dooropener/tls.py` | The HTTPS certificate, reloaded when its files change, and the slow-client deadlines |

@@ -515,30 +515,6 @@ body #toast-container {
     }
 }
 
-.github-btn {
-    position: fixed;
-    bottom: 20px;
-    left: 20px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 48px;
-    height: 48px;
-    background: rgba(255,255,255,0.25);
-    border-radius: 50%;
-    backdrop-filter: blur(8px);
-    border: 1px solid rgba(255,255,255,0.3);
-    color: rgba(0,0,0,0.7);
-    text-decoration: none;
-    transition: all 0.2s ease;
-    z-index: 1000;
-    box-shadow: 0 4px 12px rgba(0,0,0,0.15);
-}
-.github-btn:hover {
-    background: rgba(255,255,255,0.35);
-    transform: scale(1.05);
-}
-
 /* Shortcut pages name their doors */
 .door-header {
     display: flex;

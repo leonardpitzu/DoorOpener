@@ -1,11 +1,11 @@
 """Security and rate-limiting tests."""
 import json
-from datetime import datetime, timezone
 from unittest.mock import patch, MagicMock
 
 import pytest
 from werkzeug.test import Client
 
+from conftest import log_in_admin
 from security import LocalProxyFix
 
 
@@ -83,7 +83,7 @@ def test_open_door_ip_blocked_flow(_client, app_module, monkeypatch):
 
 def test_admin_auth_blocking(_client, app_module, monkeypatch):
     import config
-    wrong = {"password": "nope", "remember_me": False}
+    wrong = {"password": "nope"}
     h = _std_headers()
     for _ in range(config.SESSION_MAX_ATTEMPTS):
         r = _client.post("/admin/auth", data=json.dumps(wrong), headers=h)
@@ -97,7 +97,7 @@ def test_admin_auth_success(_client, app_module, monkeypatch):
     monkeypatch.setattr(config, "admin_password", "secret")
     r = _client.post(
         "/admin/auth",
-        data=json.dumps({"password": "secret", "remember_me": True}),
+        data=json.dumps({"password": "secret"}),
         headers=_std_headers(),
     )
     assert r.status_code == 200
@@ -117,9 +117,7 @@ def test_testmode_pin_success(_client, app_module):
 
 
 def test_admin_logout_endpoint(_client):
-    with _client.session_transaction() as s:
-        s["admin_authenticated"] = True
-        s["admin_login_time"] = datetime.now(timezone.utc).isoformat()
+    log_in_admin(_client)
     r = _client.post("/admin/logout")
     assert r.status_code == 200
     r2 = _client.get("/admin/check-auth")
@@ -191,9 +189,7 @@ def test_battery_invalid_format(_client, app_module):
 def test_admin_logs_parsing(_client, app_module):
     app_module.audit_log.clear()
     app_module.audit_log.record("1.2.3.4", "sess", "alice", "SUCCESS", "Door opened")
-    with _client.session_transaction() as s:
-        s["admin_authenticated"] = True
-        s["admin_login_time"] = datetime.now(timezone.utc).isoformat()
+    log_in_admin(_client)
     r = _client.get("/admin/logs")
     assert r.status_code == 200
     data = r.get_json()
@@ -233,7 +229,7 @@ def test_admin_ip_block_across_sessions(_client, app_module, monkeypatch):
         return "5.5.5.5", f"sess-{counter['n']}"
 
     monkeypatch.setattr("app.client_identity", fake_identity)
-    wrong = json.dumps({"password": "nope", "remember_me": False})
+    wrong = json.dumps({"password": "nope"})
     h = _std_headers()
     for _ in range(app_module.config.SESSION_MAX_ATTEMPTS):
         r = _client.post("/admin/auth", data=wrong, headers=h)
@@ -268,3 +264,29 @@ def test_a_proxy_on_the_local_network_is_believed(proxy):
 @pytest.mark.parametrize("stranger", ["8.8.8.8", "1.1.1.1", "2a00:1450:4001::1", "not-an-address"])
 def test_a_client_on_the_internet_cannot_pick_its_address(stranger):
     assert _seen_address(stranger) == [stranger, "http"]
+
+
+@pytest.mark.parametrize("state_code, state, opened", [
+    (404, None, False),            # the entity is gone: Home Assistant skips it and answers 200
+    (200, "unavailable", False),   # so it does for one that is offline
+    (200, "locked", True),         # a lock may report its new state late
+    (200, "on", True),             # was on already
+    (500, None, True),             # the lookup failed, the call did not
+])
+def test_a_door_that_cannot_act_is_not_opened(_client, app_module, monkeypatch, state_code, state, opened):
+    import config
+    monkeypatch.setattr(config, "test_mode", False)
+    monkeypatch.setattr(config, "report_to_ha", False)
+    app_module.users_store.create_user("rex", "4826", doors=["door"])
+    call, lookup = MagicMock(status_code=200), MagicMock(status_code=state_code)
+    call.json.return_value = []
+    lookup.json.return_value = {"state": state}
+    with patch.object(app_module.ha_client.session, "post", return_value=call), \
+            patch.object(app_module.ha_client.session, "get", return_value=lookup):
+        r = _client.post("/open-door", json={"pin": "4826"}, headers=_std_headers())
+    entry = app_module.audit_log.tail()[-1]
+    if opened:
+        assert (r.status_code, r.get_json()["message"]) == (200, "OPENED")
+    else:
+        assert r.status_code == 401 and r.get_json() == {"status": "error", "message": "NOT OPENED"}
+        assert entry["status"] == "FAILURE" and "switch.test_door" in entry["details"]

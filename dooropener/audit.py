@@ -7,6 +7,7 @@ back into the one file at start, oldest first, and then trimmed like the rest.
 """
 
 import json
+import logging
 import os
 import stat
 import tempfile
@@ -16,6 +17,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from config import get_current_time
+from security import client_network
+
+logger = logging.getLogger("dooropener")
 
 RETENTION = timedelta(days=180)
 _TEST_MODE_MARKER = "TEST MODE"
@@ -43,7 +47,7 @@ class AuditLog:
         os.makedirs(os.path.dirname(path) or ".", mode=0o700, exist_ok=True)
         self._size = 0
         self._pruned_at = 0.0
-        self._repeats: dict[tuple[str, str], _Repeat] = {}  # (status, ip) -> its last entry
+        self._repeats: dict[tuple[str, str], _Repeat] = {}  # (status, client) -> its last entry
         with self.lock:
             self._fold_old_rotations()
             # The log exists from the start, private: it names people and their addresses.
@@ -51,6 +55,8 @@ class AuditLog:
             self.prune()
 
     def record(self, ip: str, session_id: str | None, user: str, status: str, details: str) -> None:
+        """Append an entry. Never raises: a full disk must not turn an opened door into an
+        error, nor keep anyone out. The entry goes to the application log instead."""
         line = json.dumps({
             "timestamp": get_current_time().isoformat(),
             "ip": ip,
@@ -59,12 +65,15 @@ class AuditLog:
             "status": status,
             "details": details,
         }) + "\n"
-        with self.lock:
-            with open(self.path, "a", encoding="utf-8") as f:
-                f.write(line)
-            self._size += len(line.encode("utf-8"))
-            if self._size > self.max_bytes or time.monotonic() - self._pruned_at > _PRUNE_EVERY:
-                self.prune()
+        try:
+            with self.lock:
+                with open(self.path, "a", encoding="utf-8") as f:
+                    f.write(line)
+                self._size += len(line.encode("utf-8"))
+                if self._size > self.max_bytes or time.monotonic() - self._pruned_at > _PRUNE_EVERY:
+                    self.prune()
+        except OSError as e:
+            logger.error("Could not write the audit log (%s): %s", e.strerror, line.strip())
 
     def record_repeated(self, ip: str, session_id: str | None, user: str, status: str, details: str) -> None:
         """Like :meth:`record`, for what a client can cause without limit, such as requests while blocked.
@@ -74,12 +83,13 @@ class AuditLog:
         would let anyone push out the record of who opened what.
         """
         now = time.monotonic()
+        client = client_network(ip)
         with self.lock:
-            last = self._repeats.get((status, ip))
+            last = self._repeats.get((status, client))
             if last and now - last.written_at < _REPEAT_EVERY:
                 last.skipped += 1
                 return
-            self._repeats[(status, ip)] = _Repeat(written_at=now)
+            self._repeats[(status, client)] = _Repeat(written_at=now)
             if last and last.skipped:
                 details += f" (+{last.skipped} more not logged)"
             self.record(ip, session_id, user, status, details)
@@ -119,6 +129,12 @@ class AuditLog:
         except FileNotFoundError:
             return []
         return [row for row in map(_parse, text.splitlines()) if row][-limit:]
+
+    def entries(self) -> list[dict]:
+        """Every entry, oldest first, except those of test mode."""
+        with self.lock:
+            lines = self._read_lines()
+        return [row for row in map(_parse, lines) if row and _TEST_MODE_MARKER not in str(row["details"])]
 
     def clear(self, *, test_only: bool = False) -> tuple[int, int]:
         """Remove every entry, or only the test-mode ones. Returns ``(removed, kept)``."""

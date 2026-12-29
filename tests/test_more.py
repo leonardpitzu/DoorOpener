@@ -1,6 +1,7 @@
 """Additional integration tests: battery edge cases and admin log parsing."""
-from datetime import datetime, timezone
 from unittest.mock import patch, MagicMock
+
+from conftest import log_in_admin
 
 
 def client_app():
@@ -38,9 +39,7 @@ def test_admin_logs_old_format_parsing():
     with open(app_module.audit_log.path, "a", encoding="utf-8") as f:
         f.write("2025-09-01T12:00:00Z - 1.2.3.4 - alice - SUCCESS - Door opened\n")
     c = client_app()
-    with c.session_transaction() as s:
-        s["admin_authenticated"] = True
-        s["admin_login_time"] = datetime.now(timezone.utc).isoformat()
+    log_in_admin(c)
     r = c.get("/admin/logs")
     assert r.status_code == 200
     assert r.get_json()["logs"] == [{

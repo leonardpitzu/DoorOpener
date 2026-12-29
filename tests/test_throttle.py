@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 import security
-from security import MAX_BLOCK_TIME, FailureAlarm, Throttle
+from security import MAX_BLOCK_TIME, FailureAlarm, RateLimiter, Throttle, client_network
 
 T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
 BLOCK = timedelta(minutes=5)
@@ -98,3 +98,23 @@ def test_alarm_goes_off_once_per_hour(clock):
     assert [alarm.record() for _ in range(6)] == [False, False, True, False, False, False]
     clock(timedelta(hours=1))
     assert [alarm.record() for _ in range(3)] == [False, False, True]
+
+
+@pytest.mark.parametrize("address, counted_as", [
+    ("192.0.2.7", "192.0.2.7"),
+    ("::ffff:192.0.2.7", "192.0.2.7"),
+    ("2001:db8:1:2:3:4:5:6", "2001:db8:1:2::/64"),
+    ("2001:db8:1:2::1%eth0", "2001:db8:1:2::/64"),
+    ("not an address", "not an address"),
+])
+def test_what_an_address_is_counted_under(address, counted_as):
+    assert client_network(address) == counted_as
+
+
+def test_one_ipv6_network_shares_one_counter():
+    limits = RateLimiter()
+    for throttle in (limits.pin_ip, limits.admin_ip):
+        for n in range(throttle.limit):
+            throttle.fail(f"2001:db8:1:2::{n + 1:x}")
+        assert throttle.blocked_until("2001:db8:1:2::ffff")
+        assert not throttle.blocked_until("2001:db8:1:3::1")

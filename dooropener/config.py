@@ -251,10 +251,9 @@ MAX_GLOBAL_ATTEMPTS_PER_HOUR: int = int(
 )
 SESSION_MAX_ATTEMPTS: int = int(_opts.get("session_max_attempts", 3))
 
-# Admin sessions live in signed cookies that logging out cannot revoke, so the
-# server bounds their age itself, counted from the login time signed into them.
-ADMIN_SESSION_MAX_AGE = timedelta(hours=12)
-ADMIN_REMEMBER_MAX_AGE = timedelta(days=30)
+# How long an admin login lasts, counted from the login. Short on purpose: the
+# panel is for changing a setting, not for living in.
+ADMIN_SESSION_MAX_AGE = timedelta(minutes=15)
 
 # ---------------------------------------------------------------------------
 # Secrets: refuse to start with ones an attacker could guess

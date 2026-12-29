@@ -16,146 +16,111 @@
     <div class="container">
         {% if notice %}
         <div class="notice">
-            <h1>🔐 DoorOpener</h1>
+            <h1>DoorOpener</h1>
             <p>{{ notice }}</p>
         </div>
+        {% elif not is_authenticated %}
+        <form id="loginForm" class="login">
+            <h1>Admin login</h1>
+            {# No name: without the script, the form must not put the password in the address #}
+            <input type="password" id="adminPassword" placeholder="Admin password" aria-label="Admin password"
+                   autocomplete="current-password" required autofocus>
+            <button type="submit" id="loginBtn" class="btn primary">Log in</button>
+            <div id="loginError" class="login-error" role="alert"></div>
+        </form>
         {% else %}
-        {% if not ha_user %}
-        <div id="loginForm" style="text-align: center;">
-            <h1>🔐 Admin Login</h1>
-            <div style="margin-bottom: 2rem;">
-                <input type="password" id="adminPassword" placeholder="Admin Password" 
-                       style="padding: 14px 18px; font-size: 18px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.4); background: rgba(255,255,255,0.3); backdrop-filter: blur(10px); width: 80%; max-width: 240px; color: rgba(0,0,0,0.8); font-weight: 500; box-shadow: inset 0 1px 3px rgba(0,0,0,0.1); margin-bottom: 1rem;">
-                <br>
-                <div style="margin-bottom: 1rem;">
-                    <label style="display: flex; align-items: center; justify-content: center; gap: 0.5rem; font-size: 14px; color: rgba(0,0,0,0.7);">
-                        <input type="checkbox" id="rememberMe" style="width: auto;">
-                        Remember me for 30 days
-                    </label>
-                </div>
-                <button id="loginBtn" style="padding: 12px 24px; background: linear-gradient(135deg, #4CAF50, #45a049); color: white; border: none; border-radius: 8px; cursor: pointer; font-weight: 600; transition: all 0.3s ease;">Login</button>
-            </div>
-            <div id="loginError" style="color: #c62828; margin-top: 1rem; display: none;"></div>
+        {% if test_mode %}
+        <div class="test-mode">
+            <strong>Test mode is on: no door will open.</strong>
+            Switch off <code>test_mode</code> in the configuration before real use.
         </div>
         {% endif %}
-
-        {% if test_mode and is_authenticated %}
-        <div style="border-radius:12px;max-width:700px;margin:0 auto 1.5rem;padding:1rem 1.5rem;border:2px solid #ffb300;background:rgba(255,179,0,0.12);text-align:center;">
-            <strong style="color:#ffb300;">&#9888; TEST MODE ENABLED</strong>
-            <div style="color:rgba(0,0,0,0.7);margin-top:0.4rem;font-size:0.95em;">No door will <b>actually</b> open. Disable <code>test_mode</code> in <code>options.json</code> before production use.</div>
-        </div>
-        {% endif %}
-
-        {% if is_authenticated %}
-        <div id="dashboard" style="display: block;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 2rem;">
-                <h1>🔐 Admin Dashboard <span class="version-tag">v{{ app_version }}</span></h1>
+        <div id="dashboard">
+            <header class="top">
+                <h1>DoorOpener <span class="version-tag">v{{ app_version }}</span></h1>
                 {% if ha_user %}
-                <span class="ha-user">Signed in through Home Assistant as {{ ha_user }}</span>
+                <span class="hint">Signed in through Home Assistant as {{ ha_user }}</span>
                 {% else %}
-                <button id="logoutBtn" style="padding: 8px 16px; background: linear-gradient(135deg, #f44336, #d32f2f); color: white; border: none; border-radius: 8px; cursor: pointer; font-weight: 600; transition: all 0.3s ease;">Logout</button>
-                {% endif %}
-            </div>
-            
-            <div class="tabs">
-                <button id="tabLogsBtn" class="tab-btn active" data-tab="logs">🗂 Logs</button>
-                <button id="tabUsersBtn" class="tab-btn" data-tab="users">👥 Users</button>
-            </div>
-
-            <div id="logsTab" class="tab-panel">
-            <div class="controls">
-            <div class="control-group">
-                <label for="sortBy">Sort by:</label>
-                <select id="sortBy">
-                    <option value="time">Time (newest first)</option>
-                    <option value="time_asc">Time (oldest first)</option>
-                    <option value="user">User</option>
-                    <option value="status">Status</option>
-                </select>
-            </div>
-            <div class="control-group">
-                <label for="filterUser">Filter by user:</label>
-                <select id="filterUser">
-                    <option value="">All users</option>
-                </select>
-            </div>
-            <div class="control-group">
-                <label for="filterStatus">Filter by status:</label>
-                <select id="filterStatus">
-                    <option value="">All statuses</option>
-                    <option value="SUCCESS">Success</option>
-                    <option value="FAILURE">Failure</option>
-                </select>
-            </div>
-            <div class="control-group">
-                <label for="compactToggle">Density:</label>
-                <label style="display:flex; align-items:center; gap:0.5rem;">
-                    <input type="checkbox" id="compactToggle" />
-                    Compact
-                </label>
-            </div>
-                <button id="refreshLogsBtn" class="refresh-btn">🔄 Refresh</button>
-                <div style="flex:1"></div>
-                <button id="btnClearAll" class="refresh-btn" style="background: linear-gradient(135deg, #e53935, #c62828);">🧹 Clear All Logs</button>
-            </div>
-
-            <div id="logContainer" class="table-responsive">
-            <table class="log-table">
-                <thead>
-                    <tr>
-                        <th>Timestamp</th>
-                        <th>IP Address</th>
-                        <th>User</th>
-                        <th>Status</th>
-                        <th>Details</th>
-                    </tr>
-                </thead>
-                <tbody id="logTableBody">
-                    <tr>
-                        <td colspan="5" class="no-logs">Loading logs...</td>
-                    </tr>
-                </tbody>
-            </table>
-            </div>
-            <div id="logCards" class="log-cards"></div>
-            </div>
-
-            <div id="usersTab" class="tab-panel" style="display:none;">
-                <div style="display:flex; align-items:center; justify-content:space-between; margin: 0.5rem 0 1rem 0; gap:8px;">
-                    <h2 style="margin:0;">👥 User Management</h2>
-                    <div style="display:flex; gap:8px;">
-                        <button id="addUserBtn" class="refresh-btn" style="background: linear-gradient(135deg, #1976d2, #1565c0);">➕ Add User</button>
-                    </div>
+                <div class="signed-in">
+                    <span id="timeLeft" class="hint" data-seconds="{{ seconds_left }}"></span>
+                    <button type="button" id="logoutBtn" class="btn">Log out</button>
                 </div>
+                {% endif %}
+            </header>
 
-                <div id="usersContainer" class="table-responsive">
-                    <table class="log-table" style="min-width: 720px;">
+            <nav class="tabs">
+                <button type="button" class="tab-btn active" data-tab="logs">Log</button>
+                <button type="button" class="tab-btn" data-tab="users">Users</button>
+                <button type="button" class="tab-btn" data-tab="stats">Statistics</button>
+            </nav>
+
+            <section id="logsTab">
+                <div class="controls">
+                    <label>Sort by
+                        <select id="sortBy">
+                            <option value="time">Newest first</option>
+                            <option value="time_asc">Oldest first</option>
+                            <option value="user">User</option>
+                            <option value="status">Status</option>
+                        </select>
+                    </label>
+                    <label>User
+                        <select id="filterUser"><option value="">All users</option></select>
+                    </label>
+                    <label>Status
+                        <select id="filterStatus"><option value="">All statuses</option></select>
+                    </label>
+                    <label><input type="checkbox" id="compactToggle"> Compact</label>
+                    <span class="push"></span>
+                    <button type="button" id="refreshLogsBtn" class="btn">Refresh</button>
+                    <button type="button" id="btnClearAll" class="btn danger">Clear log</button>
+                </div>
+                <div class="table-wrap">
+                    <table class="data-table">
                         <thead>
-                            <tr>
-                                <th>Username</th>
-                                <th>Enabled</th>
-                                <th>Doors</th>
-                                <th>Access</th>
-                                <th>Created</th>
-                                <th>Last Used</th>
-                                <th>Times Used</th>
-                                <th>Actions</th>
-                            </tr>
+                            <tr><th>Time</th><th>Status</th><th>User</th><th>Details</th><th>IP address</th></tr>
                         </thead>
-                        <tbody id="usersTableBody">
-                            <tr>
-                                <td colspan="8" class="no-logs">Loading users...</td>
-                            </tr>
-                        </tbody>
+                        <tbody id="logTableBody"><tr><td colspan="5" class="empty">Loading...</td></tr></tbody>
                     </table>
                 </div>
-            </div>
+            </section>
+
+            <section id="usersTab" hidden>
+                <div class="controls">
+                    <span class="push"></span>
+                    <button type="button" id="addUserBtn" class="btn primary">Add user</button>
+                </div>
+                <div class="table-wrap">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>User</th><th>Enabled</th><th>Doors</th><th>Access</th>
+                                <th>Created</th><th>Last used</th><th>Times used</th><th>Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody id="usersTableBody"><tr><td colspan="8" class="empty">Loading...</td></tr></tbody>
+                    </table>
+                </div>
+            </section>
+
+            <section id="statsTab" hidden>
+                <p class="hint">The last <span id="statDays">30</span> days, counted from the log. Clearing the log clears these too.</p>
+                <div class="stat-tiles">
+                    <div class="panel"><div class="stat-value" id="statOpened">-</div><div class="stat-label">opened</div></div>
+                    <div class="panel"><div class="stat-value" id="statToday">-</div><div class="stat-label">opened today</div></div>
+                    <div class="panel"><div class="stat-value" id="statRefused">-</div><div class="stat-label">refused</div></div>
+                    <div class="panel"><div class="stat-value" id="statFailed">-</div><div class="stat-label">did not open, right PIN</div></div>
+                </div>
+                <div class="charts">
+                    <div class="panel"><h2>Openings per day</h2><div id="chartDay"></div></div>
+                    <div class="panel"><h2>Openings by hour of the day</h2><div id="chartHour"></div></div>
+                    <div class="panel"><h2>Openings by user</h2><div id="chartUser"></div></div>
+                    <div class="panel"><h2>Openings by door</h2><div id="chartDoor"></div></div>
+                </div>
+            </section>
         </div>
-        {% else %}
-        <div id="dashboard" style="display: none;"></div>
-        {% endif %}
         {% endif %}
     </div>
-    <div id="toast-container"></div>
+    <div id="toast-container" role="status"></div>
 </body>
 </html>

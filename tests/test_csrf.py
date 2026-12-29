@@ -4,7 +4,8 @@ These tests switch CSRF checking back on (the autouse fixture turns it off),
 ensuring token validation actually works.
 """
 import pytest
-from datetime import datetime, timezone
+
+from conftest import log_in_admin
 
 
 @pytest.fixture
@@ -21,9 +22,8 @@ def csrf_client(monkeypatch):
 
 def _admin_session_with_csrf(client, csrf_token="test-csrf-token-fixed"):
     """Set up admin session AND CSRF token."""
+    log_in_admin(client)
     with client.session_transaction() as s:
-        s["admin_authenticated"] = True
-        s["admin_login_time"] = datetime.now(timezone.utc).isoformat()
         s["_csrf_token"] = csrf_token
 
 

@@ -42,6 +42,13 @@ os.environ["DOOROPENER_LOG_DIR"] = os.path.join(_tmp_dir, "logs")
 os.environ["USERS_STORE_PATH"] = os.path.join(_tmp_dir, "users.json")
 
 
+def log_in_admin(client) -> None:
+    """Give *client* a fresh admin login, without the password check."""
+    import app as app_module
+    with client.session_transaction() as s:
+        s["admin"] = app_module.admin_sessions.start()
+
+
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -62,11 +69,12 @@ def reset_state(monkeypatch):
     import app as app_module
     import pins
     from passes import Passes
-    from security import RateLimiter
+    from security import AdminSessions, RateLimiter
 
     # A cheap PIN hash keeps the suite fast; test_pins checks the real cost.
     monkeypatch.setitem(pins._SCRYPT, "n", 2**4)
     monkeypatch.setattr(app_module, "rate_limiter", RateLimiter())
+    monkeypatch.setattr(app_module, "admin_sessions", AdminSessions())
     monkeypatch.setattr(app_module, "passes", Passes())
     monkeypatch.setattr(app_module.audit_log, "_repeats", {})
     # Dedicated CSRF tests switch it back on.

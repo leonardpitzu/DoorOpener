@@ -93,7 +93,11 @@ works, at home or away.
 
 Without an admin password (the default), port 6532 serves only the keypad, and
 nobody on the internet can try an admin password at all. Set one to also offer
-the panel there (the gear icon on the keypad).
+the panel there (the gear icon on the keypad). A login there lasts 15 minutes.
+
+The **Statistics** tab counts the last 30 days of the audit log: openings per day,
+by hour, by user and by door, and the tries that were refused or failed. Clearing
+the log clears them too.
 
 ### The keypad, and shortcut links
 
@@ -129,7 +133,7 @@ first (no `1111`, no `1234`). Then:
   openings within it count once (barrier in, door, barrier out). A visit also
   outlasts the end of a time window, so someone who came through the barrier at
   13:29 can still open the door at 13:31.
-- **When**: **＋ Add a time window** as often as needed, each a set of days and
+- **When**: **Add a time window** as often as needed, each a set of days and
   hours (kids: Mon-Fri 07:00-08:30 and 13:00-20:00, Sat-Sun 09:00-21:00). No
   windows: any time. Hours like 22:00 to 06:00 run overnight.
 
@@ -164,7 +168,8 @@ the cleaner arrives. Test mode sends neither.
 ## Security
 
 - **Brute-force blocks** double with every repeat (5 min, 10 min, 20 min, ...
-  up to 24 hours) and reset when the client gets a PIN right.
+  up to 24 hours) and reset when the client gets a PIN right. An IPv6 address
+  counts as its /64 network.
 - **Alerts, not lockouts**: when **Alert threshold per hour** failures pile
   up within an hour, DoorOpener writes it to the audit log and raises a
   persistent notification (id `dooropener_alert`) in Home Assistant. Valid PINs
@@ -190,6 +195,10 @@ All app data is stored in `/data/` (persisted across restarts):
 
 ## Upgrading
 
+- **3.2**: when the door's entity is missing or unavailable in Home Assistant,
+  the keypad now says "NOT OPENED" (it said "OPENED") and the audit log names the
+  entity. An admin login on the keypad port lasts 15 minutes; "Remember me" is
+  gone. The panel inside Home Assistant is not affected.
 - **3.1.2**: the keypad says only "OPENED" or "NOT OPENED", on every phone, also
   while it is blocked; look in the audit log for the reason. 32-bit ARM (armv7)
   is no longer supported.

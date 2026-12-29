@@ -2,8 +2,8 @@
 import pytest
 import tempfile
 import os
-from datetime import datetime, timezone
 
+from conftest import log_in_admin
 from users_store import UsersStore
 
 
@@ -31,9 +31,7 @@ def mock_users_store(temp_users_file, monkeypatch):
 
 
 def _admin_session(client):
-    with client.session_transaction() as s:
-        s["admin_authenticated"] = True
-        s["admin_login_time"] = datetime.now(timezone.utc).isoformat()
+    log_in_admin(client)
 
 
 def test_admin_users_list_empty(mock_users_store, monkeypatch):
@@ -211,3 +209,15 @@ def test_user_management_ui_data_structure(mock_users_store):
     assert active_user["times_used"] == 2
     assert inactive_user["active"] is False
     assert inactive_user["times_used"] == 0
+
+
+@pytest.mark.parametrize("active", ["false", "true", 0, 1, None])
+def test_active_must_be_a_boolean(mock_users_store, active):
+    c = client_app()
+    _admin_session(c)
+    r = c.post("/admin/users", json={"username": "rex", "pin": "4826", "active": active})
+    assert r.status_code == 400 and "active" in r.get_json()["message"]
+    assert not mock_users_store.data["users"]
+    if active is not None:  # None leaves it unchanged
+        c.post("/admin/users", json={"username": "rex", "pin": "4826", "active": True})
+        assert c.put("/admin/users/rex", json={"active": active}).status_code == 400

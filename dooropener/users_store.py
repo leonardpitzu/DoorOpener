@@ -427,6 +427,12 @@ class UsersStore:
         return all(c in allowed for c in username)
 
     @staticmethod
+    def _active(raw: Any) -> bool:
+        if not isinstance(raw, bool):  # bool("false") is True: it would leave a user switched on
+            raise InvalidUser("active must be true or false")
+        return raw
+
+    @staticmethod
     def _rules(raw: Any) -> dict | None:
         try:
             return access.normalize(raw)
@@ -449,6 +455,7 @@ class UsersStore:
             raise InvalidUser("Invalid username")
         if not is_valid_pin(pin):
             raise InvalidUser("PIN must be 4-8 digits")
+        active = self._active(active)
         rules = self._rules(access_rules)
         door_ids = self._doors(doors)
         with self._lock:
@@ -461,7 +468,7 @@ class UsersStore:
             now = _now_iso()
             self.data["users"][username] = {
                 "pin_hash": digest,
-                "active": bool(active),
+                "active": active,
                 "doors": door_ids,
                 "access": rules,
                 "phone_key": secrets.token_hex(8),
@@ -484,6 +491,8 @@ class UsersStore:
         (the door's local time), and gives them their uses afresh."""
         if pin is not None and not is_valid_pin(pin):
             raise InvalidUser("PIN must be 4-8 digits")
+        if active is not None:
+            active = self._active(active)
         rules = KEEP if access_rules is KEEP else self._rules(access_rules)
         door_ids = KEEP if doors is KEEP else self._doors(doors)
         now = now or datetime.now(UTC).astimezone()
@@ -503,7 +512,7 @@ class UsersStore:
                 meta["pin_hash"] = digest
                 meta["phone_key"] = secrets.token_hex(8)  # phones that knew the old PIN are forgotten
             if active is not None:
-                meta["active"] = bool(active)
+                meta["active"] = active
             if switching_on:
                 meta["finished"] = meta["finished_at"] = None
                 meta["visits"], meta["visit_started_at"] = 0, None

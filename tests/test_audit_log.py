@@ -2,6 +2,7 @@
 import pytest
 
 from audit import AuditLog
+from conftest import log_in_admin
 
 
 @pytest.fixture
@@ -74,11 +75,8 @@ def test_clearing_a_missing_log_is_harmless(log):
 
 def test_admin_clear_endpoint_keeps_logging(client):
     import app as app_module
-    from datetime import datetime, timezone
 
-    with client.session_transaction() as s:
-        s["admin_authenticated"] = True
-        s["admin_login_time"] = datetime.now(timezone.utc).isoformat()
+    log_in_admin(client)
     r = client.post("/admin/logs/clear", json={"mode": "test_only"})
     assert r.status_code == 200
     assert app_module.audit_log.tail()[-1]["status"] == "ADMIN_LOGS_CLEAR"  # its own entry survived
@@ -171,3 +169,20 @@ def test_clients_gone_quiet_are_forgotten(log, monkeypatch):
     tick["t"] += 3601
     log.prune()
     assert log._repeats == {}
+
+
+def test_an_unwritable_log_never_stops_a_door(client, monkeypatch, caplog):
+    import app as app_module
+
+    app_module.users_store.create_user("rex", "4826", doors=["door"])
+    monkeypatch.setattr(app_module.audit_log, "path", "/nonexistent/log.txt")
+    r = client.post("/open-door", json={"pin": "4826"})
+    assert (r.status_code, r.get_json()["message"]) == (200, "OPENED")
+    assert "Could not write the audit log" in caplog.text and "SUCCESS" in caplog.text
+
+
+def test_entries_leave_out_test_mode(tmp_path):
+    log = AuditLog(str(tmp_path / "log.txt"))
+    log.record("192.0.2.1", "s", "rex", "SUCCESS", "Door opened")
+    log.record("192.0.2.1", "s", "rex", "SUCCESS", "Door opened (TEST MODE)")
+    assert [e["details"] for e in log.entries()] == ["Door opened"]

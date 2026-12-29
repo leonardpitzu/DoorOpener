@@ -47,7 +47,7 @@ class HAClient:
     __slots__ = ("session", "_batteries", "_battery_reads", "_battery_lock")
 
     _BATTERY_TTL = 60  # seconds
-    _BATTERY_TIMEOUT = 3  # seconds
+    _STATE_TIMEOUT = 3  # seconds, for reading one entity's state
 
     def __init__(self):
         self.session = requests.Session()
@@ -75,7 +75,32 @@ class HAClient:
         if not self.available:
             raise HAError("No Home Assistant configured")
         eid = door.entity_id
-        self._call_service(_OPEN_SERVICES.get(eid.split(".", 1)[0], "switch/turn_on"), {"entity_id": eid})
+        response = self._call_service(_OPEN_SERVICES.get(eid.split(".", 1)[0], "switch/turn_on"), {"entity_id": eid})
+        problem = self._unreachable(eid, response)
+        if problem:
+            raise HAError(problem)
+
+    def _unreachable(self, entity: str, response: requests.Response) -> str | None:
+        """Why *entity* cannot have acted on a call Home Assistant accepted, or ``None``.
+
+        Home Assistant skips a missing or unavailable entity and still answers 200, with
+        the states that changed. An entity not among those is looked up. Its state not
+        changing is no failure (a lock may report late, a switch may be on already), and
+        neither is a lookup that fails: the call itself was accepted.
+        """
+        try:
+            changed = response.json()
+            if not isinstance(changed, list) or any(isinstance(s, dict) and s.get("entity_id") == entity
+                                                    for s in changed):
+                return None
+            state = self.session.get(f"{config.ha_url}/api/states/{entity}", timeout=self._STATE_TIMEOUT)
+            if state.status_code == 404:
+                return f"{entity} does not exist in Home Assistant"
+            if state.status_code == 200 and state.json().get("state") == "unavailable":
+                return f"{entity} is unavailable in Home Assistant"
+        except (requests.RequestException, ValueError) as exc:
+            logger.warning("Could not check %s after opening it: %s", entity, type(exc).__name__)
+        return None
 
     def notify(self, title: str, message: str) -> None:
         """Best effort: show a persistent notification in Home Assistant."""
@@ -151,7 +176,7 @@ class HAClient:
 
     def _read_battery(self, entity: str, previous: int | None) -> int | None:
         try:
-            resp = self.session.get(f"{config.ha_url}/api/states/{entity}", timeout=self._BATTERY_TIMEOUT)
+            resp = self.session.get(f"{config.ha_url}/api/states/{entity}", timeout=self._STATE_TIMEOUT)
             if resp.status_code != 200:
                 logger.error("Battery fetch HTTP %s", resp.status_code)
                 return previous
@@ -172,13 +197,14 @@ class HAClient:
         except HAError as exc:
             logger.warning("Could not send Home Assistant %s: %s", what, exc)
 
-    def _call_service(self, service: str, data: dict) -> None:
-        self._post(f"/api/services/{service}", data)
+    def _call_service(self, service: str, data: dict) -> requests.Response:
+        return self._post(f"/api/services/{service}", data)
 
-    def _post(self, path: str, data: dict) -> None:
+    def _post(self, path: str, data: dict) -> requests.Response:
         try:
             resp = self.session.post(f"{config.ha_url}{path}", json=data, timeout=10)
             resp.raise_for_status()
+            return resp
         except requests.HTTPError as exc:
             raise HAError(f"Home Assistant API error: {getattr(exc.response, 'status_code', '?')}") from exc
         except requests.RequestException as exc:

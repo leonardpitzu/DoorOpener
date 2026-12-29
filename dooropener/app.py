@@ -5,8 +5,8 @@ This module holds the routes and the request plumbing. The rest lives next door:
 settings and the doors in ``config``, brute-force protection in ``security``, PIN
 rules in ``pins``, when a PIN works in ``access``, users in ``users_store``, the
 pass between a PIN and the door picked in ``passes``, recognising a user's phone
-in ``phones``, the audit trail in ``audit``, the Home Assistant calls in
-``ha_client`` and the admin panel inside Home Assistant in ``ingress``.
+in ``phones``, the audit trail in ``audit``, its statistics in ``stats``, the
+Home Assistant calls in ``ha_client`` and the admin panel inside Home Assistant in ``ingress``.
 
 The admin panel answers in two places. Through ingress, Home Assistant has
 already logged the user in, so a Home Assistant administrator gets straight in
@@ -24,7 +24,7 @@ import math
 import os
 import secrets
 import threading
-from datetime import datetime, timedelta
+from datetime import datetime
 from functools import wraps
 
 from flask import (
@@ -36,6 +36,7 @@ from werkzeug.exceptions import InternalServerError, RequestEntityTooLarge
 import access
 import config
 import ingress
+import stats
 from audit import AuditLog
 from config import get_current_time
 from ha_client import HAClient, HAError
@@ -46,7 +47,7 @@ from phones import KnownPhones
 from pins import (
     DEFAULT_PIN_LENGTH, PIN_MAX_LENGTH, PIN_MIN_LENGTH, check_password, generate_pin, is_valid_pin, secure_equals,
 )
-from security import LocalProxyFix, RateLimiter, add_security_headers, client_identity
+from security import AdminSessions, LocalProxyFix, RateLimiter, add_security_headers, client_identity
 from users_store import KEEP, InvalidUser, UserConflict, UserNotFound, UsersStore, UsersStoreError
 
 # Stamped into the image from config.yaml, which the Supervisor passes to the
@@ -86,7 +87,6 @@ app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_PATH="/",
-    PERMANENT_SESSION_LIFETIME=config.ADMIN_REMEMBER_MAX_AGE,
     MAX_CONTENT_LENGTH=64 * 1024,  # every endpoint takes a tiny JSON body
     CSRF_ENABLED=True,
 )
@@ -96,6 +96,7 @@ USERS_STORE_PATH = os.environ.get("USERS_STORE_PATH", os.path.join(_HERE, "users
 LOG_DIR = os.environ.get("DOOROPENER_LOG_DIR") or os.path.join(_HERE, "logs")
 
 rate_limiter = RateLimiter()
+admin_sessions = AdminSessions()
 ha_client = HAClient()
 users_store = UsersStore(
     USERS_STORE_PATH,
@@ -293,34 +294,14 @@ def _admin_refusal():
         return None if visitor.admin else _error("For Home Assistant administrators only", 403)
     if not config.public_admin:
         return _error("The admin panel is in Home Assistant", 404)
-    if not _admin_session_valid():
+    if not _admin_seconds_left():
         return _error("Authentication required", 401)
     return None
 
 
-def _admin_session_valid() -> bool:
-    """True for a logged-in admin whose session is younger than its maximum age.
-
-    The session is a signed cookie, so a stolen copy outlives any logout; the age
-    limit, counted from the login time signed into the cookie, is what bounds it.
-    """
-    if not session.get("admin_authenticated"):
-        return False
-    try:
-        age = get_current_time() - datetime.fromisoformat(session["admin_login_time"])
-    except (KeyError, TypeError, ValueError):  # missing, malformed or naive timestamp
-        age = None
-    max_age = config.ADMIN_REMEMBER_MAX_AGE if session.permanent else config.ADMIN_SESSION_MAX_AGE
-    if age is None or not timedelta(minutes=-1) <= age <= max_age:
-        _end_admin_session()
-        return False
-    return True
-
-
-def _end_admin_session() -> None:
-    session.pop("admin_authenticated", None)
-    session.pop("admin_login_time", None)
-    session.permanent = False
+def _admin_seconds_left() -> int:
+    """How long this browser's admin login still lasts; 0 when it has none."""
+    return admin_sessions.seconds_left(session.get("admin"))
 
 
 def _json_body() -> dict:
@@ -586,6 +567,9 @@ def _retire_finished_guests(now: datetime) -> None:
         finished = users_store.retire(now)
     except UsersStoreError:
         return  # the request that follows reports it
+    except OSError as e:  # a full disk keeps nobody else out; the guests are off in memory
+        logger.error("Could not save that finished guests are switched off: %s", e)
+        return
     for user, reason in finished:
         why = "end date passed" if reason == access.EXPIRED else "all uses used"
         audit_log.record("DoorOpener", None, user, "SWITCHED_OFF", f"Guest switched off: {why}")
@@ -642,11 +626,13 @@ def admin():
     if visitor is None and not config.public_admin:
         # Not where it is instead: this page is public.
         return render_template("admin.html", notice="Not available here."), 404
+    seconds_left = 0 if visitor else _admin_seconds_left()
     return render_template(
         "admin.html",
         csrf_token=_csrf_token(),
         ha_user=visitor.name if visitor else None,
-        is_authenticated=visitor is not None or _admin_session_valid(),
+        is_authenticated=visitor is not None or seconds_left > 0,
+        seconds_left=seconds_left,
         test_mode=config.test_mode,
     )
 
@@ -684,9 +670,7 @@ def admin_auth():
         return _error("Invalid admin password", 403)
 
     rate_limiter.admin_ip.reset(ip)
-    session["admin_authenticated"] = True
-    session["admin_login_time"] = get_current_time().isoformat()
-    session.permanent = bool(body.get("remember_me"))
+    session["admin"] = admin_sessions.start()
     audit_log.record(ip, session_id, "ADMIN", "ADMIN_SUCCESS", "Admin login")
     return jsonify({"status": "success"})
 
@@ -694,16 +678,15 @@ def admin_auth():
 @app.route("/admin/check-auth")
 @_password_login_only
 def admin_check_auth():
-    if _admin_session_valid():
-        return jsonify({"authenticated": True, "login_time": session["admin_login_time"]})
-    return jsonify({"authenticated": False})
+    seconds_left = _admin_seconds_left()
+    return jsonify({"authenticated": seconds_left > 0, "seconds_left": seconds_left})
 
 
 @app.route("/admin/logout", methods=["POST"])
 @_password_login_only
 @csrf_protected
 def admin_logout():
-    _end_admin_session()
+    admin_sessions.end(session.pop("admin", None))
     return jsonify({"status": "success", "message": "Logged out successfully"})
 
 
@@ -714,6 +697,12 @@ def admin_logout():
 @require_admin
 def admin_logs():
     return jsonify({"logs": audit_log.tail()})
+
+
+@app.route("/admin/stats")
+@require_admin
+def admin_stats():
+    return jsonify(stats.summarize(audit_log.entries(), get_current_time()))
 
 
 @app.route("/admin/logs/clear", methods=["POST"])
@@ -759,7 +748,7 @@ def admin_users_create():
     username, pin = body.get("username"), body.get("pin")
     if not username or not pin:
         return _error("username and pin are required", 400)
-    users_store.create_user(username, pin, bool(body.get("active", True)), body.get("access"),
+    users_store.create_user(username, pin, body.get("active", True), body.get("access"),
                             doors=_door_ids(body.get("doors", [])))
     _audit_admin("ADMIN_USER_CREATE", f"username={username}")
     return jsonify({"status": "created"}), 201

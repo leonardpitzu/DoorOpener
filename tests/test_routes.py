@@ -1,4 +1,6 @@
 """Route-level behaviour tests: service worker, manifest, CSP, counters."""
+import re
+from pathlib import Path
 
 
 def test_service_worker_endpoint(client):
@@ -107,3 +109,14 @@ def test_the_session_cookie_is_https_only_exactly_when_the_request_is_https(clie
     secure = client.get("/", base_url="https://door.example").headers["Set-Cookie"]
     assert "Secure" not in plain  # over plain HTTP it would never come back
     assert "Secure" in secure and "HttpOnly" in secure
+
+
+def test_the_pages_load_nothing_from_elsewhere():
+    """No CDN, font, image or link to another site: what the browser runs is in this repository."""
+    root = Path(__file__).parent.parent / "dooropener"
+    sources = [*root.glob("templates/*"), *root.glob("static/*.css"), *root.glob("static/*.js"),
+               *root.glob("static/*.webmanifest")]
+    assert len(sources) >= 7
+    for source in sources:
+        text = source.read_text(encoding="utf-8").replace("http://www.w3.org/2000/svg", "")  # a name, not an address
+        assert not re.search(r"https?://|[\"'(]//\w|@import", text), source.name
