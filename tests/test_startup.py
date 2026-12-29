@@ -184,6 +184,11 @@ def test_https_refuses_to_start_without_a_usable_certificate(tmp_path, certifica
     assert "ssl is on" in result.stderr
 
 
+def test_the_app_maps_only_the_certificates():
+    # The keypad faces the internet: Home Assistant's own folder (secrets, users) stays out of its reach.
+    assert _yaml("config.yaml")["map"] == ["ssl:ro"]
+
+
 def test_the_health_check_works_with_or_without_https():
     import ingress
     manifest = _yaml("config.yaml")

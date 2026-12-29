@@ -16,8 +16,8 @@ COPY dooropener/*.py ./
 COPY dooropener/templates/ ./templates/
 COPY dooropener/static/ ./static/
 
-ARG BUILD_VERSION=0.0.0
-ENV APP_VERSION=${BUILD_VERSION}
+# The app reads its version from here: compose passes none.
+COPY dooropener/config.yaml ./
 
 # Not root: the files in /data belong to whoever runs the container (compose
 # sets the user to yours, PUID:PGID), and a break-in gets no root inside it.

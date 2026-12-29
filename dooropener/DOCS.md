@@ -195,6 +195,8 @@ All app data is stored in `/data/` (persisted across restarts):
 
 ## Upgrading
 
+- **3.2.1**: the app no longer gets access to Home Assistant's configuration
+  folder, which it never used. Nothing to do.
 - **3.2**: when the door's entity is missing or unavailable in Home Assistant,
   the keypad now says "NOT OPENED" (it said "OPENED") and the audit log names the
   entity. An admin login on the keypad port lasts 15 minutes; "Remember me" is

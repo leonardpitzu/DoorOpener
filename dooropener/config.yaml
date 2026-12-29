@@ -1,5 +1,5 @@
 name: DoorOpener
-version: "3.2.0"
+version: "3.2.1"
 slug: dooropener
 description: >-
   A PIN keypad that opens your doors through Home Assistant: a door, a barrier,
@@ -31,7 +31,6 @@ ports:
 ports_description:
   6532/tcp: Keypad
 map:
-  - config:rw
   # Certificates shared by Home Assistant apps, for the HTTPS setting.
   - ssl:ro
 # The app always talks to Home Assistant through the Supervisor, on port 6532

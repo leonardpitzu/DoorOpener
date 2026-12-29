@@ -131,3 +131,29 @@ def test_generated_pins_avoid_disabled_users(client, monkeypatch):
     monkeypatch.setattr(pins.secrets, "randbelow", lambda _n: next(draws))
     log_in_admin(client)
     assert client.get("/admin/generate-pin?length=4").get_json()["pin"] == "5093"
+
+
+# What /admin answers to anyone: the login page itself, and the login's own calls.
+OPEN_TO_ALL = {"admin", "admin_auth", "admin_check_auth", "admin_logout"}
+
+
+def test_every_other_admin_route_needs_the_login(client):
+    # Also with Home Assistant's headers forged: they count only on the ingress listener.
+    forged = {"X-Remote-User-Name": "admin", "X-Remote-User-Groups": "system-admin",
+              "X-Ingress-Path": "/api/hassio_ingress/abc", "X-Forwarded-For": "172.30.32.2"}
+    checked = 0
+    for rule in client.application.url_map.iter_rules():
+        if not rule.rule.startswith("/admin") or rule.endpoint in OPEN_TO_ALL:
+            continue
+        for method in rule.methods - {"HEAD", "OPTIONS"}:
+            for headers in ({}, forged):
+                response = client.open(rule.rule.replace("<username>", "Rex"), method=method, headers=headers, json={})
+                assert response.status_code == 401, f"{method} {rule.rule}"
+                checked += 1
+    assert checked >= 16
+
+
+def test_the_login_page_shows_nothing_but_the_login(client):
+    page = client.get("/admin").get_data(as_text=True)
+    assert 'id="adminPassword"' in page
+    assert "Statistics" not in page and "Audit" not in page

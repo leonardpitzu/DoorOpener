@@ -22,10 +22,12 @@ import json
 import logging
 import math
 import os
+import re
 import secrets
 import threading
 from datetime import datetime
 from functools import wraps
+from pathlib import Path
 
 from flask import (
     Flask, Response, abort, jsonify, make_response, render_template, request, send_from_directory, session, url_for,
@@ -50,9 +52,23 @@ from pins import (
 from security import AdminSessions, LocalProxyFix, RateLimiter, add_security_headers, client_identity
 from users_store import KEEP, InvalidUser, UserConflict, UserNotFound, UsersStore, UsersStoreError
 
-# Stamped into the image from config.yaml, which the Supervisor passes to the
-# build as BUILD_VERSION.
-APP_VERSION = os.environ.get("APP_VERSION", "0.0.0")
+
+def _manifest_version() -> str:
+    """The version in config.yaml, which the standalone image carries next to the code.
+
+    Compose passes no version, and 0.0.0 for every release would let browsers
+    keep the old scripts and styles after an update (see _template_helpers).
+    """
+    try:
+        manifest = Path(__file__).with_name("config.yaml").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return "0.0.0"
+    found = re.search(r'^version:\s*"([^"]+)"', manifest, re.MULTILINE)
+    return found.group(1) if found else "0.0.0"
+
+
+# The Supervisor passes the version (BUILD_VERSION) when it builds the app image.
+APP_VERSION = os.environ.get("APP_VERSION") or _manifest_version()
 
 logger = logging.getLogger("dooropener")
 logger.setLevel(logging.INFO)

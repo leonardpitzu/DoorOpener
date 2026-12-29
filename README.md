@@ -629,12 +629,17 @@ and set up the same door ids. The users and their PINs keep working.
 In the app, `/data` lives inside the app's container and is not shared with
 other apps. To reach it, use the Advanced SSH & Web Terminal app with
 protection mode off, for example
-`docker cp addon_<prefix>_dooropener:/data/users.json .` (`docker ps` shows the
+`docker cp app_<prefix>_dooropener:/data/users.json .` (`docker ps` shows the
 exact name). The other way is to extract the files from a backup of the app,
 which needs the backup's password if it is protected.
 
 ## Upgrading
 
+- **3.2.1**
+  - Home Assistant app: no more access to Home Assistant's configuration
+    folder, which it never used.
+  - Standalone: the container knows its version (it always said 0.0.0), so
+    browsers load the new pages after an update.
 - **3.2**
   - **A door that cannot act says so.** Home Assistant accepts a call for an
     entity that is missing or unavailable and does nothing. The keypad said
