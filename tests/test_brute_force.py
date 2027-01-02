@@ -3,11 +3,14 @@
 Each test pins down a way the protection used to be bypassable or abusable.
 """
 import itertools
+import time
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 import config
+from security import UNKNOWN_PHONES
 
 
 @pytest.fixture
@@ -32,20 +35,79 @@ def _try(client, pin, **headers):
     return client.post("/open-door", json={"pin": pin}, headers=headers)
 
 
-def test_forged_x_forwarded_for_does_not_dodge_the_ip_block(app_module):
-    # trusted_proxies defaults to 0: the header is ignored and the socket address counts.
-    codes = [_try(_fresh_client(app_module), "9999", **{"X-Forwarded-For": f"10.0.{i}.1"}).status_code
-             for i in range(config.MAX_ATTEMPTS + 1)]
-    assert set(codes) == {401}
+def _phone_of(app_module, pin):
+    """A phone that has opened a door with *pin*."""
+    phone = _fresh_client(app_module)
+    assert _try(phone, pin).status_code == 200
+    return phone
+
+
+def _block_unknown_phones(app_module):
+    for _ in range(config.SESSION_MAX_ATTEMPTS):
+        _try(_fresh_client(app_module), "9999")
+
+
+def test_three_wrong_pins_block_every_unknown_phone_whatever_its_address(app_module, monkeypatch):
+    """Dropped cookies, new addresses and new headers buy no extra guess."""
+    assert config.SESSION_MAX_ATTEMPTS == 3
+    for n in range(3):
+        monkeypatch.setattr("app.client_identity", lambda n=n: (f"10.0.{n}.1", f"s{n}"))
+        assert _try(_fresh_client(app_module), "9999", **{"User-Agent": f"build {n}"}).status_code == 401
+    monkeypatch.setattr("app.client_identity", lambda: ("10.0.9.1", "s9"))
+    assert _try(_fresh_client(app_module), "1357").status_code == 401  # even the right PIN
     assert _last_status(app_module) == "BLOCKED"
 
 
-def test_rotating_headers_does_not_dodge_the_ip_block(app_module):
-    agents = (f"Mozilla/5.0 build {i}" for i in itertools.count())
-    codes = [_try(_fresh_client(app_module), "9999", **{"User-Agent": next(agents), "Accept-Language": "x"}).status_code
-             for _ in range(config.MAX_ATTEMPTS + 1)]
-    assert set(codes) == {401}
-    assert _last_status(app_module) == "BLOCKED"
+def test_strangers_cannot_block_a_phone_that_opened_before(app_module):
+    phone = _phone_of(app_module, "1357")
+    _block_unknown_phones(app_module)
+    assert _try(phone, "1357").status_code == 200
+
+
+def test_three_wrong_pins_block_a_users_phones_and_nobody_elses(app_module):
+    app_module.users_store.create_user("carol", "8642", doors=["door"])
+    alices, alices_other, carols = (_phone_of(app_module, pin) for pin in ("1357", "1357", "8642"))
+    for _ in range(3):
+        _try(alices, "9999")
+    assert _try(alices, "1357").status_code == 401
+    assert _try(alices_other, "1357").status_code == 401
+    assert _try(carols, "8642").status_code == 200
+    assert _try(_fresh_client(app_module), "8642").status_code == 200  # nor unknown phones
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_right_pin_does_not_buy_more_guesses(app_module, known):
+    """Whoever has one PIN used to guess the others for ever, typing their own in between."""
+    client = _phone_of(app_module, "1357") if known else None
+    answers = [_try(client or _fresh_client(app_module), pin).status_code
+               for pin in ("9999", "1357", "9998", "1357", "9997", "1357")]
+    assert answers == [401, 200, 401, 200, 401, 401]
+
+
+def test_the_phone_of_a_switched_off_user_is_an_unknown_one(app_module):
+    phone = _phone_of(app_module, "1357")
+    app_module.users_store.update_user("alice", active=False)
+    for _ in range(3):
+        _try(phone, "9999")
+    assert app_module.rate_limiter.pins.blocked_until(UNKNOWN_PHONES)
+
+
+def test_guesses_sent_at_once_are_counted_one_by_one(app_module, monkeypatch):
+    """Side by side, they would all pass the block check before the first one is counted."""
+    from users_store import UsersStore
+
+    checked = []
+
+    def slow_check(self, pin, now):
+        checked.append(pin)
+        time.sleep(0.02)  # as long as a real hash takes
+        return None, "AUTH_FAILURE"
+
+    monkeypatch.setattr(UsersStore, "authorize", slow_check)
+    with ThreadPoolExecutor(16) as pool:
+        answers = list(pool.map(lambda n: _try(_fresh_client(app_module), f"{n:04}").status_code, range(16)))
+    assert answers == [401] * 16
+    assert len(checked) == 3
 
 
 @pytest.mark.parametrize("agent", [
@@ -80,25 +142,43 @@ def test_wrong_pins_do_not_reveal_how_many_tries_are_left(app_module):
     assert _try(_fresh_client(app_module), "0000").get_json() == {"status": "error", "message": "NOT OPENED"}
 
 
-def test_the_global_threshold_alerts_but_never_locks_anyone_out(app_module, monkeypatch):
+@pytest.fixture
+def notify(app_module, monkeypatch):
+    """Home Assistant's notifications, outside test mode."""
     monkeypatch.setattr(config, "test_mode", False)
     monkeypatch.setattr(app_module, "_in_background", lambda fn, *args: fn(*args))
-    notify = MagicMock()
-    monkeypatch.setattr(type(app_module.ha_client), "notify", notify)  # __slots__: patch the class
-    ips = (f"10.9.{i // 250}.{i % 250}" for i in itertools.count())
-    monkeypatch.setattr("app.client_identity", lambda: (next(ips), "s"))
+    mock = MagicMock()
+    monkeypatch.setattr(type(app_module.ha_client), "notify", mock)  # __slots__: patch the class
+    return mock
 
-    for _ in range(config.MAX_GLOBAL_ATTEMPTS_PER_HOUR + 5):
-        app_module.rate_limiter.pin_session.reset("s")
-        _try(_fresh_client(app_module), "0000")
+
+def test_the_hourly_alert_counts_tries_during_a_block_and_blocks_nobody_else(app_module, notify):
+    ok = MagicMock(status_code=200, raise_for_status=lambda: None)
+    with patch.object(app_module.ha_client.session, "post", return_value=ok):
+        phone = _phone_of(app_module, "1357")
+        for _ in range(config.MAX_GLOBAL_ATTEMPTS_PER_HOUR + 5):
+            _try(_fresh_client(app_module), "0000")
+        assert _try(phone, "1357").status_code == 200
 
     notify.assert_called_once()
     assert "possible brute force" in notify.call_args.args[0]
+    assert f"{config.MAX_GLOBAL_ATTEMPTS_PER_HOUR} PINs or admin passwords refused" in notify.call_args.args[1]
     assert [e["status"] for e in app_module.audit_log.tail()].count("GLOBAL_THRESHOLD") >= 1
 
-    ok = MagicMock(status_code=200, raise_for_status=lambda: None)
-    with patch.object(app_module.ha_client.session, "post", return_value=ok):
-        assert _try(_fresh_client(app_module), "1357").status_code == 200
+
+def test_a_patient_guesser_raises_an_alert_once_the_block_is_an_hour(app_module, notify, monkeypatch):
+    """Waiting out every block stays far below the hourly threshold."""
+    import security
+    now = {"t": security.get_current_time()}
+    for module in (security, app_module):
+        monkeypatch.setattr(module, "get_current_time", lambda: now["t"])
+    alerted_after = []
+    for _ in range(5):  # blocks of 5, 10, 20, 40, then 80 minutes
+        _block_unknown_phones(app_module)
+        alerted_after.append(notify.call_count)
+        now["t"] = app_module.rate_limiter.pins.blocked_until(UNKNOWN_PHONES)
+    assert alerted_after == [0, 0, 0, 0, 1]
+    assert "blocked for 80 minutes" in notify.call_args.args[1]
 
 
 def test_admin_failures_count_toward_the_alert(app_module, monkeypatch):
@@ -193,4 +273,5 @@ def test_requests_while_blocked_do_not_flood_the_audit_log(app_module):
     before = len(app_module.audit_log.tail())
     for _ in range(50):
         assert _try(client, "0000").status_code == 401
-    assert len(app_module.audit_log.tail()) == before
+    after = [e["status"] for e in app_module.audit_log.tail()[before:]]
+    assert after in ([], ["GLOBAL_THRESHOLD"])  # the hourly alert, once

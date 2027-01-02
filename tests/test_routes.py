@@ -2,6 +2,8 @@
 import re
 from pathlib import Path
 
+from security import UNKNOWN_PHONES
+
 
 def test_service_worker_endpoint(client):
     r = client.get("/service-worker.js")
@@ -73,35 +75,18 @@ def test_csp_allows_only_scripts_from_dooropener_itself(client):
     assert "'unsafe-inline'" in style_src
 
 
-def test_success_forgets_earlier_failures(client, monkeypatch):
-    """Wrong PINs, then the right one: the next wrong PINs count from zero again."""
+def test_correct_pin_during_a_block_is_refused_and_keeps_the_block(client):
     import app as app_module
 
-    monkeypatch.setattr("app.client_identity", lambda: ("2.2.2.2", "sessReset"))
-    app_module.users_store.create_user("ok", "9999", doors=["door"])
-    almost = app_module.rate_limiter.pin_session.limit - 1
-
-    for _ in range(almost):
-        assert client.post("/open-door", json={"pin": "0000"}).status_code == 401
-    assert client.post("/open-door", json={"pin": "9999"}).status_code == 200
-    for _ in range(almost):
-        assert client.post("/open-door", json={"pin": "0000"}).status_code == 401
-    assert app_module.rate_limiter.pin_blocked_until("2.2.2.2", "sessReset") is None
-
-
-def test_correct_pin_during_a_block_is_refused_and_keeps_the_block(client, monkeypatch):
-    import app as app_module
-
-    monkeypatch.setattr("app.client_identity", lambda: ("3.3.3.3", "sessBlock"))
     app_module.users_store.create_user("ok2", "1357", doors=["door"])
-    throttle = app_module.rate_limiter.pin_session
+    throttle = app_module.rate_limiter.pins
     for _ in range(throttle.limit):
-        throttle.fail("sessBlock")
+        throttle.fail(UNKNOWN_PHONES)
 
     r = client.post("/open-door", json={"pin": "1357"})
 
     assert r.status_code == 401 and r.get_json()["message"] == "NOT OPENED"
-    assert throttle.blocked_until("sessBlock") is not None
+    assert throttle.blocked_until(UNKNOWN_PHONES) is not None
 
 
 def test_the_session_cookie_is_https_only_exactly_when_the_request_is_https(client):

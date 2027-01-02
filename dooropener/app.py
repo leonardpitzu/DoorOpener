@@ -49,7 +49,9 @@ from phones import KnownPhones
 from pins import (
     DEFAULT_PIN_LENGTH, PIN_MAX_LENGTH, PIN_MIN_LENGTH, check_password, generate_pin, is_valid_pin, secure_equals,
 )
-from security import AdminSessions, LocalProxyFix, RateLimiter, add_security_headers, client_identity
+from security import (
+    UNKNOWN_PHONES, AdminSessions, LocalProxyFix, RateLimiter, add_security_headers, client_identity,
+)
 from users_store import KEEP, InvalidUser, UserConflict, UserNotFound, UsersStore, UsersStoreError
 
 
@@ -335,22 +337,25 @@ def _blocked(until: datetime):
 
 
 def _count_failure(ip: str, session_id: str) -> None:
-    """Count a wrong PIN or admin password toward the hourly alert threshold.
+    """Count a refused PIN or admin password toward the hourly alert threshold.
 
-    Crossing it writes a GLOBAL_THRESHOLD audit entry and, outside test mode,
+    Tries during a block count too: with three wrong PINs to a block, the wrong ones
+    alone would hardly ever get there. Crossing the threshold writes a GLOBAL_THRESHOLD audit entry and, outside test mode,
     raises a Home Assistant notification. Nobody is locked out.
     """
     if not rate_limiter.alarm.record():
         return
     attempts = rate_limiter.alarm.threshold
-    audit_log.record(ip, session_id, "UNKNOWN", "GLOBAL_THRESHOLD", f"{attempts} failed attempts within an hour")
-    logger.warning("%d failed attempts within an hour, the latest from %s", attempts, ip)
+    audit_log.record(ip, session_id, "UNKNOWN", "GLOBAL_THRESHOLD", f"{attempts} refused tries within an hour")
+    logger.warning("%d refused tries within an hour, the latest from %s", attempts, ip)
+    _alert(f"{attempts} PINs or admin passwords refused within an hour, the latest from {ip}.")
+
+
+def _alert(what: str) -> None:
+    """Raise the brute-force notification in Home Assistant, except in test mode."""
     if not config.test_mode:
-        message = (
-            f"{attempts} wrong PINs or admin passwords within an hour, the latest from {ip}. "
-            "The audit log in the DoorOpener admin panel has the details."
-        )
-        _in_background(ha_client.notify, "DoorOpener: possible brute force", message)
+        _in_background(ha_client.notify, "DoorOpener: possible brute force",
+                       f"{what} The audit log in the DoorOpener admin panel has the details.")
 
 
 def _in_background(fn, *args) -> None:
@@ -468,6 +473,15 @@ def battery():
     return jsonify({"level": ha_client.get_battery_level(door.battery_entity) if door else None})
 
 
+# PINs are checked one at a time. Side by side, a burst of guesses would all pass the
+# block check before the first wrong one is counted. It also keeps a flood from
+# filling the memory and CPU shared with Home Assistant: each check hashes with 16 MB.
+_pin_check = threading.Lock()
+
+# A block of unknown phones this long means somebody keeps trying, however slowly.
+ALERT_BLOCK_MINUTES = 60
+
+
 @app.route("/open-door", methods=["POST"])
 @csrf_protected
 def open_door():
@@ -487,13 +501,43 @@ def open_door():
     if targets is None:
         return _error("Unknown door", 400)
 
-    blocked_until = rate_limiter.pin_blocked_until(ip, session_id)
+    with _pin_check:
+        granted = _check_pin(pin, targets, ip, session_id)
+    if granted is None:
+        return _not_opened()  # not why, nor that it is blocked: a guesser would only wait it out
+
+    user, doors = granted
+    if len(doors) == 1:
+        response = make_response(_open(doors[0], user, ip, session_id))
+        if response.status_code != 200:
+            return response  # without the phone cookie, which would tell the PIN was right
+    else:
+        audit_log.record(ip, session_id, user, "CHOICE", f"Right PIN, asked which door: {_names(doors)}")
+        response = jsonify({
+            "status": "choose",
+            "pass": passes.issue(user, [door.id for door in doors], session_id),
+            "expires_in": passes.ttl,
+            "doors": [_door_json(door) for door in doors],
+        })
+    _remember_phone(response, user)
+    return response
+
+
+def _check_pin(pin, targets, ip: str, session_id: str) -> tuple[str, tuple[config.Door, ...]] | None:
+    """Whose PIN it is and the doors it may open now, or None after counting and logging the refusal.
+
+    Call it holding ``_pin_check``.
+    """
+    counter = _phone_owner() or UNKNOWN_PHONES
+    blocked_until = rate_limiter.pins.blocked_until(counter)
     if blocked_until:
         audit_log.record_repeated(ip, session_id, "UNKNOWN", "BLOCKED",
                                   f"Blocked for {_minutes_until(blocked_until)} more min")
-        return _not_opened()  # not that it is blocked: a guesser would only wait it out
+        _count_failure(ip, session_id)
+        return None
     if not is_valid_pin(pin):
-        return _wrong_pin(ip, session_id, "INVALID_FORMAT", "Invalid PIN format")
+        _wrong_pin(counter, ip, session_id, "INVALID_FORMAT", "Invalid PIN format")
+        return None
 
     now = get_current_time()
     _retire_finished_guests(now)
@@ -504,22 +548,9 @@ def open_door():
         if not doors:
             refusal = NOT_ALLOWED
     if refusal:
-        return _refuse(ip, session_id, user, refusal, targets)
-
-    rate_limiter.pin_succeeded(ip, session_id)
-    if len(doors) == 1:
-        response = make_response(_open(doors[0], user, ip, session_id))
-        if response.status_code != 200:
-            return response  # without the phone cookie, which would tell the PIN was right
-    else:
-        response = jsonify({
-            "status": "choose",
-            "pass": passes.issue(user, [door.id for door in doors], session_id),
-            "expires_in": passes.ttl,
-            "doors": [_door_json(door) for door in doors],
-        })
-    _remember_phone(response, user)
-    return response
+        _refuse(counter, ip, session_id, user, refusal, targets)
+        return None
+    return user, doors
 
 
 @app.route("/open-door/choice", methods=["POST"])
@@ -549,8 +580,8 @@ def _doors_for(user: str, targets: tuple[config.Door, ...]) -> tuple[config.Door
     return tuple(door for door in (targets or config.doors) if door.id in allowed)
 
 
-def _refuse(ip: str, session_id: str, user: str | None, reason: str, targets):
-    """Answer a refused PIN like any wrong one: anything else would say it exists.
+def _refuse(counter: str, ip: str, session_id: str, user: str | None, reason: str, targets) -> None:
+    """Count a refused PIN like any wrong one: a block that came later would say it exists.
 
     Its schedule, dates, uses or doors said no; the audit log has which. From a
     phone that opened with this same user's PIN before, the try does not count:
@@ -561,12 +592,25 @@ def _refuse(ip: str, session_id: str, user: str | None, reason: str, targets):
         _in_background(ha_client.access_refused, user, reason, [door.id for door in targets])
     if user is not None and _phone_knows(user):
         audit_log.record(ip, session_id, user, reason, f"The user's own phone, not counted{where}")
-        return _not_opened()
-    return _wrong_pin(ip, session_id, reason, "Invalid PIN" + where, user=user or "UNKNOWN")
+        return
+    _wrong_pin(counter, ip, session_id, reason, "Invalid PIN" + where, user=user or "UNKNOWN")
 
 
 def _phone_knows(user: str) -> bool:
     return known_phones.knows(request.cookies.get(PHONE_COOKIE), user, users_store.profile(user)["phone_key"])
+
+
+def _phone_owner() -> str | None:
+    """The user who last opened a door from this phone, or None for an unknown phone.
+
+    A phone is forgotten when its user is switched off, deleted, or gets a new PIN.
+    """
+    cookie = request.cookies.get(PHONE_COOKIE)
+    for user in reversed(known_phones.users(cookie)):
+        profile = users_store.profile(user)
+        if profile["active"] and known_phones.knows(cookie, user, profile["phone_key"]):
+            return user
+    return None
 
 
 def _remember_phone(response, user: str) -> None:
@@ -591,16 +635,18 @@ def _retire_finished_guests(now: datetime) -> None:
         audit_log.record("DoorOpener", None, user, "SWITCHED_OFF", f"Guest switched off: {why}")
 
 
-def _wrong_pin(ip: str, session_id: str, status: str, details: str, user: str = "UNKNOWN"):
+def _wrong_pin(counter: str, ip: str, session_id: str, status: str, details: str, user: str = "UNKNOWN") -> None:
     """Count and log a refused try. *details* is for the audit log only."""
-    blocked_until = rate_limiter.pin_failed(ip, session_id)
+    blocked_until = rate_limiter.pins.fail(counter)
     _count_failure(ip, session_id)
     if not blocked_until:
         audit_log.record(ip, session_id, user, status, details)
-        return _not_opened()
+        return
     minutes = _minutes_until(blocked_until)
     audit_log.record(ip, session_id, user, status, f"{details}; blocked for {minutes} min")
-    return _not_opened()
+    if counter == UNKNOWN_PHONES and minutes >= ALERT_BLOCK_MINUTES:
+        _alert(f"Phones that never opened a door are blocked for {minutes} minutes after repeated wrong PINs, "
+               f"the latest from {ip}. All other phones still work. To let a new phone in, restart DoorOpener.")
 
 
 def _open(door: config.Door, user: str, ip: str, session_id: str):

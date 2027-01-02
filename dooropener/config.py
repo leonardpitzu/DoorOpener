@@ -243,12 +243,13 @@ if ssl_enabled:
 # ---------------------------------------------------------------------------
 # Security thresholds
 # ---------------------------------------------------------------------------
-MAX_ATTEMPTS: int = int(_opts.get("max_attempts", 5))
 BLOCK_TIME: timedelta = timedelta(minutes=int(_opts.get("block_time_minutes", 5)))
-# Failed attempts per hour, across all clients, that raise an alert. Never a lockout.
+# Refused tries per hour, across all clients, that raise an alert. Never a lockout.
 MAX_GLOBAL_ATTEMPTS_PER_HOUR: int = int(
     _opts.get("max_global_attempts_per_hour", 50)
 )
+# Wrong PINs, or admin passwords, before a block. The name is from when browsers were
+# counted one by one; it stays so that nobody's saved setting gets lost.
 SESSION_MAX_ATTEMPTS: int = int(_opts.get("session_max_attempts", 3))
 
 # How long an admin login lasts, counted from the login. Short on purpose: the

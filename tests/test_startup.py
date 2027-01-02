@@ -288,9 +288,9 @@ def test_every_option_has_a_name_and_a_description():
 
 
 def test_settings_are_read_from_their_section(tmp_path):
-    code = "import config; print(config.test_mode, config.MAX_ATTEMPTS, config.trusted_proxies, config.public_admin)"
+    code = "import config; print(config.test_mode, config.SESSION_MAX_ATTEMPTS, config.trusted_proxies, config.public_admin)"
     result = _import(tmp_path, code,
-                     settings={"test_mode": True, "max_attempts": 7, "trusted_proxies": 1, "admin_password": "a-section-password"})
+                     settings={"test_mode": True, "session_max_attempts": 7, "trusted_proxies": 1, "admin_password": "a-section-password"})
     assert result.stdout.split() == ["True", "7", "1", "True"], result.stderr
 
 

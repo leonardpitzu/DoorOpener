@@ -3,6 +3,7 @@
 Renewals are written the way certbot and the Let's Encrypt app leave them: each
 file replaced whole, the certificate before the key.
 """
+import itertools
 import json
 import logging
 import os
@@ -264,3 +265,38 @@ def test_only_a_client_that_stalls_mid_request_is_logged(certs, caplog, sends, l
             server.join(timeout=5)
     assert isinstance(outcome["error"], ConnectionResetError)
     assert ("too slow" in caplog.text) is logged
+
+
+def test_one_address_cannot_hold_every_thread(monkeypatch):
+    monkeypatch.setattr(tls, "MAX_WAITING_PER_ADDRESS", 2)
+    waiting = tls._Waiting()
+    with waiting.one_more("192.0.2.1"):
+        with waiting.one_more("192.0.2.1"):
+            with pytest.raises(ConnectionResetError), waiting.one_more("192.0.2.1"):
+                pass
+            with waiting.one_more("192.0.2.2"):
+                pass  # everybody else still gets in
+        with waiting.one_more("192.0.2.1"):
+            pass  # and so does the first, once a connection is done
+    assert waiting._counts == {}
+
+
+@pytest.mark.usefixtures("quick_deadline")
+def test_a_connection_over_the_limit_is_dropped_at_once(certs, monkeypatch):
+    _, first, certificate = certs
+    monkeypatch.setattr(tls, "MAX_WAITING_PER_ADDRESS", 1)
+    pairs = [socket.socketpair() for _ in range(2)]
+    outcomes = [{}, {}]
+    servers = [threading.Thread(target=_serve_one, args=(certificate.context, pair[0], outcome))
+               for pair, outcome in zip(pairs, outcomes, strict=True)]
+    try:
+        servers[0].start()
+        time.sleep(0.2)  # now waiting for a client that says nothing
+        servers[1].start()
+        for server in servers:
+            server.join(timeout=5)
+    finally:
+        for end in itertools.chain.from_iterable(pairs):
+            end.close()
+    assert outcomes[1]["seconds"] < 0.2 < outcomes[0]["seconds"]
+    assert _served(certificate.context) == _der(first)  # and the place is free again

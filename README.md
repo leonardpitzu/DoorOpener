@@ -62,9 +62,9 @@ alert.
   or what went wrong.
   - A PIN outside its hours, a wrong one, a blocked keypad and an unreachable
     Home Assistant all look the same. The audit log has the reason.
-- **Brute-force protection.** Per-device and per-browser blocks that double
-  with each repeat, plus an alert in Home Assistant when wrong PINs pile up. It
-  never locks out the people with the right PIN.
+- **Brute-force protection.** Three wrong PINs, then a block that doubles with
+  each repeat, plus an alert in Home Assistant when wrong PINs pile up.
+  Strangers' guesses never block a phone that opened a door before.
 - **PINs that stay secret at rest.** They are hashed and keyed with a separate
   PIN key, so a copy of the user file gives nobody a PIN, and nobody, the admin
   included, can read a PIN back. Standalone, the passwords and tokens can stay
@@ -268,7 +268,6 @@ are the same keys in `options.json`, with a few more at the end.
     "trusted_proxies": 0,
     "admin_password": "a-long-password",
     "report_to_ha": true,
-    "max_attempts": 5,
     "session_max_attempts": 3,
     "block_time_minutes": 5,
     "max_global_attempts_per_hour": 50,
@@ -306,10 +305,9 @@ paths (`admin`, `static`, `health`, `battery`, `open-door`).
 | `trusted_proxies` | Reverse proxies in front of DoorOpener: `0` when browsers connect directly, `1` behind one | `0` |
 | `admin_password` | The admin panel's password on the keypad port, at least 12 characters, or a hash from `python pins.py hash-password`. Required standalone. In the app it is optional, and without it the panel is only inside Home Assistant | |
 | `report_to_ha` | Send openings, and refusals of someone's own PIN, to Home Assistant as events and logbook entries. The brute-force alert is sent either way | `true` |
-| `max_attempts` | Wrong PINs from one IP address before it is blocked | `5` |
-| `session_max_attempts` | Wrong PINs from one browser before it is blocked; also the wrong admin passwords allowed per IP address | `3` |
-| `block_time_minutes` | The first block's length. Each repeat doubles it, up to 24 hours; a correct PIN resets it | `5` |
-| `max_global_attempts_per_hour` | Wrong PINs per hour, from everyone together, that raise an alert. Never a lockout | `50` |
+| `session_max_attempts` | Wrong PINs before a block: per user on phones that opened a door before, and one count for all other phones. Also the wrong admin passwords allowed per IP address | `3` |
+| `block_time_minutes` | The first block's length. Each repeat doubles it, up to 24 hours; a day without wrong PINs starts over | `5` |
+| `max_global_attempts_per_hour` | Refused tries per hour, from everyone together, that raise an alert. Never a lockout | `50` |
 | `test_mode` | Go through the motions without opening any door, and without telling Home Assistant | `false` |
 
 ### Standalone only
@@ -405,7 +403,7 @@ address, where your proxy runs. A client on the internet that reaches the port
 around the proxy therefore cannot pick its own address.
 
 With `0` behind a proxy, every visitor shares the proxy's address, so one
-person's wrong PINs block everyone. Close port 6532 to the internet if you can.
+person's wrong admin passwords block every admin. Close port 6532 to the internet if you can.
 
 **C.** Works out of the box, but PINs travel unencrypted: do not forward the
 port to the internet this way.
@@ -530,11 +528,12 @@ mode sends neither events nor alerts.
 
 | Layer | What it does |
 |---|---|
-| **Per-device blocks** | An IP address is blocked after `max_attempts` wrong PINs. Keyed on the address alone, so changing headers buys nothing. An IPv6 address counts as its /64 network, which one connection owns whole |
-| **Per-browser blocks** | A browser is blocked after `session_max_attempts` wrong PINs |
-| **Growing blocks** | The first block lasts `block_time_minutes`, and each repeat doubles it, up to 24 hours. A correct PIN resets it |
+| **Three wrong PINs** | Then a block. A phone that opened a door before, known by a signed cookie, counts for its user. All other phones share one count, whatever address they come from, so more addresses buy no more guesses |
+| **No lockout by strangers** | Their wrong PINs never block a phone that opened a door before. They do block other new phones: restarting DoorOpener lifts every block, to let a new user in during an attack |
+| **Growing blocks** | The first block lasts `block_time_minutes`, and each repeat doubles it, up to 24 hours. A right PIN does not reset it, or whoever has one PIN could guess the others; a day without wrong PINs does |
+| **One check at a time** | PINs sent at once are checked one after the other, so a burst gets no extra guesses and cannot use up the memory |
 | **Admin login limits** | Per IP address (IPv6: per /64 network), with the same backoff, after `session_max_attempts` wrong passwords |
-| **Alerts, not lockouts** | `max_global_attempts_per_hour` wrong PINs within an hour raise a Home Assistant notification. A lockout for everyone would hand an attacker a way to keep you out |
+| **Alerts** | A Home Assistant notification when `max_global_attempts_per_hour` tries are refused within an hour, and when unknown phones are blocked for an hour or longer, which is what a slow guesser gets |
 | **No PIN oracle** | A disabled PIN, one outside its window, or one for another door is answered and counted like any wrong PIN. From the owner's own phone, holding a signed cookie that a new PIN invalidates, it does not count |
 | **No word about blocks** | A blocked keypad answers like a wrong PIN, even to the right one, so a guesser is not told that tries stopped counting |
 | **Nothing about the backend** | A right PIN that could not open, because Home Assistant is down or refuses, gets the same answer as a wrong one. No public page names Home Assistant |
@@ -546,7 +545,7 @@ mode sends neither events nor alerts.
 | **Admin inside Home Assistant** | In the app, the admin panel is reached through ingress, behind the Home Assistant login. Without `admin_password` it is not on the keypad port at all |
 | **Short admin logins** | A password login lasts 15 minutes, kept on the server. Logging out, a restart or a new password ends every copy of its cookie |
 | **Startup checks** | DoorOpener refuses to start with an empty or default admin password, a guessable secret key, `ssl` on without a usable certificate, or doors that cannot work |
-| **HTTPS** | Served by DoorOpener itself; renewed certificates are picked up without a restart; slow clients get 15 seconds per request |
+| **HTTPS** | Served by DoorOpener itself; renewed certificates are picked up without a restart; slow clients get 15 seconds per request, and one address can keep at most 12 of the 32 threads waiting |
 | **Input limits** | PINs are 4 to 8 digits, and request bodies are capped at 64 KiB |
 | **Headers** | A Content Security Policy allowing only DoorOpener's own scripts, `X-Frame-Options: DENY` (`SAMEORIGIN` for Home Assistant's frame), `nosniff`, a strict referrer policy, and `no-store` for anything that is not a static file |
 
@@ -635,6 +634,19 @@ which needs the backup's password if it is protected.
 
 ## Upgrading
 
+- **3.3**
+  - **Three wrong PINs, counted differently.** A phone that opened a door before
+    counts for its user; all other phones share one count, whatever address they
+    come from. Before, it was 3 per browser and 5 per IP address, so an attacker
+    with many addresses got as many guesses as he liked.
+  - A right PIN no longer clears the count. A day without wrong PINs does.
+  - During an attack, a new phone may be refused with the right PIN. Restarting
+    DoorOpener lifts every block.
+  - PINs are checked one at a time, and one address can no longer keep every
+    server thread waiting.
+  - The audit log shows a right PIN that was asked which door, and there is a new
+    alert when unknown phones are blocked for an hour or longer.
+  - The `max_attempts` setting is gone; one left in your options is ignored.
 - **3.2.1**
   - Home Assistant app: no more access to Home Assistant's configuration
     folder, which it never used.

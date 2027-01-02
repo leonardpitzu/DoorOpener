@@ -12,9 +12,10 @@ import tls as _tls
 
 bind = f"0.0.0.0:{_config.server_port}"
 # One worker: the brute-force counters live in memory and must see every request.
-# Its threads serve requests side by side; tls bounds how long a client may hold one.
+# Its threads serve requests side by side, and mostly wait for clients or Home
+# Assistant; tls bounds how long a client may hold one, and how many at a time.
 workers = 1
-threads = 8
+threads = 32
 timeout = 60
 # No gunicornc control socket: nothing uses it, and it needs a writable home
 # folder, which the standalone container's unprivileged user does not have.

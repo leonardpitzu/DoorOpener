@@ -63,13 +63,14 @@ def test_the_keypad_never_says_whose_pin_it_was(app_module, keypad):
 
 def test_a_pin_for_several_doors_offers_them_and_the_tile_opens_one(app_module, keypad):
     app_module.users_store.create_user("leo", "1357", doors=["barrier", "door"])
-    logged = len(app_module.audit_log.tail())
     r = _open(keypad, "1357")
     data = r.get_json()
     assert r.status_code == 200 and data["status"] == "choose" and data["expires_in"] == 30
     assert data["doors"] == [{"id": "barrier", "name": "Barrier", "icon": "barrier", "battery": False},
                              {"id": "door", "name": "Door", "icon": "door", "battery": True}]
-    assert len(app_module.audit_log.tail()) == logged  # nothing opened yet
+    asked = _last_audit(app_module)  # nothing opened yet, but a right PIN never goes unseen
+    assert (asked["user"], asked["status"]) == ("leo", "CHOICE")
+    assert asked["details"] == "Right PIN, asked which door: Barrier or Door"
     chosen = keypad.post("/open-door/choice", json={"pass": data["pass"], "door": "barrier"})
     assert chosen.status_code == 200 and chosen.get_json()["door"] == "barrier"
     assert (_last_audit(app_module)["user"], _last_audit(app_module)["details"]) == ("leo", "Barrier opened (TEST MODE)")
@@ -193,7 +194,7 @@ def test_the_owners_phone_gets_the_same_answer_but_is_not_counted(app_module, cl
 
 def _counted(app_module, phone, pin) -> bool:
     """Whether enough tries of *pin* from *phone* get it blocked."""
-    for _ in range(app_module.config.MAX_ATTEMPTS + 1):
+    for _ in range(app_module.config.SESSION_MAX_ATTEMPTS + 1):
         assert _open(phone, pin).get_json() == {"status": "error", "message": "NOT OPENED"}
     return _last_audit(app_module)["status"] == "BLOCKED"
 

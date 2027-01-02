@@ -1,5 +1,5 @@
 name: DoorOpener
-version: "3.2.1"
+version: "3.3.0"
 slug: dooropener
 description: >-
   A PIN keypad that opens your doors through Home Assistant: a door, a barrier,
@@ -47,7 +47,6 @@ options:
     keyfile: privkey.pem
     trusted_proxies: 0
     report_to_ha: true
-    max_attempts: 5
     session_max_attempts: 3
     block_time_minutes: 5
     max_global_attempts_per_hour: 50
@@ -67,7 +66,6 @@ schema:
     trusted_proxies: "int(0,5)"
     admin_password: password?
     report_to_ha: bool
-    max_attempts: "int(1,100)"
     session_max_attempts: "int(1,50)"
     block_time_minutes: "int(1,60)"
     max_global_attempts_per_hour: "int(1,1000)"

@@ -405,11 +405,12 @@ class UsersStore:
             return {"users": items}
 
     def profile(self, username: str) -> dict[str, Any]:
-        """What the keypad needs about a user: doors, rules, phone key, and why they were switched off."""
+        """What the keypad needs about a user: state, doors, rules, phone key, and why they were switched off."""
         with self._lock:
             self._ensure_loaded()
             meta = self.data["users"].get(username) or {}
             return {
+                "active": bool(meta.get("active", True)),
                 "doors": list(meta.get("doors") or []),
                 "access": meta.get("access"),
                 "phone_key": meta.get("phone_key") or "",

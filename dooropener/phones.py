@@ -1,4 +1,7 @@
-"""Phones that have opened a door before, so their owner's early tries don't count as guesses.
+"""Phones that have opened a door before, so strangers' guesses never block the people who live here.
+
+Wrong PINs from a known phone count for its user, all others share one counter (see
+security.RateLimiter). On top of that, a known phone's early tries are no guesses:
 
 A PIN refused for its schedule, its end date or its door is answered like any
 wrong PIN. Counting it like one would let a child who comes home too early
