@@ -14,7 +14,6 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from config import (
     ADMIN_SESSION_MAX_AGE,
     BLOCK_TIME,
-    MAX_ATTEMPTS,
     MAX_GLOBAL_ATTEMPTS_PER_HOUR,
     SESSION_MAX_ATTEMPTS,
     get_current_time,
@@ -46,8 +45,8 @@ class Throttle:
     """Blocks a client after *limit* failures, for twice as long each time it happens again.
 
     Blocks last *block_time*, then 2x, 4x, ... up to ``MAX_BLOCK_TIME``, so waiting a
-    block out buys an attacker fewer and fewer guesses per day. A success forgets the
-    client; so does a full day with neither failures nor a block. *group* maps a key
+    block out buys an attacker fewer and fewer guesses per day. A full day with neither
+    failures nor a block forgets the client; so does ``reset``. *group* maps a key
     to the one that is counted, for clients that own many keys (see client_network).
     """
 
@@ -103,8 +102,7 @@ class Throttle:
 class FailureAlarm:
     """Counts failures from every client and goes off once an hour when they reach *threshold*.
 
-    It never blocks anyone. The throttles key on client IPs, so a global lockout would
-    let a single attacker deny the door to everyone with a handful of junk guesses.
+    It never blocks anyone: the throttles do that.
     """
 
     def __init__(self, threshold: int):
@@ -123,29 +121,26 @@ class FailureAlarm:
             return self._count == self.threshold
 
 
+# What every phone that never opened a door is counted under. No username may hold a "*".
+UNKNOWN_PHONES = "*"
+
+
 class RateLimiter:
-    """All brute-force state: keypad PINs by IP and by session, admin logins by IP."""
+    """All brute-force state: keypad PINs by whose phone it is, admin logins by IP.
+
+    A known phone (see phones.py) counts for its user. All the others share one
+    counter: counted by address, an attacker with a thousand addresses would get a
+    thousand times the guesses. The price is that strangers can block each other, a
+    new user's first try included; nobody who opened a door before is affected.
+
+    A right PIN does not clear the count. It used to, and whoever had one PIN could
+    then guess the others for ever, typing their own in between.
+    """
 
     def __init__(self):
-        self.pin_ip = Throttle(MAX_ATTEMPTS, group=client_network)
-        self.pin_session = Throttle(SESSION_MAX_ATTEMPTS)
+        self.pins = Throttle(SESSION_MAX_ATTEMPTS)
         self.admin_ip = Throttle(SESSION_MAX_ATTEMPTS, group=client_network)
         self.alarm = FailureAlarm(MAX_GLOBAL_ATTEMPTS_PER_HOUR)
-
-    def pin_blocked_until(self, ip: str, session_id: str) -> datetime | None:
-        return _latest(self.pin_ip.blocked_until(ip), self.pin_session.blocked_until(session_id))
-
-    def pin_failed(self, ip: str, session_id: str) -> datetime | None:
-        """Count a wrong PIN. Returns when the block it triggers ends, if it triggers one."""
-        return _latest(self.pin_ip.fail(ip), self.pin_session.fail(session_id))
-
-    def pin_succeeded(self, ip: str, session_id: str) -> None:
-        self.pin_ip.reset(ip)
-        self.pin_session.reset(session_id)
-
-
-def _latest(*times: datetime | None) -> datetime | None:
-    return max((t for t in times if t), default=None)
 
 
 # ---------------------------------------------------------------------------

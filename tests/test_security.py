@@ -6,7 +6,7 @@ import pytest
 from werkzeug.test import Client
 
 from conftest import log_in_admin
-from security import LocalProxyFix
+from security import UNKNOWN_PHONES, LocalProxyFix
 
 
 @pytest.fixture
@@ -54,25 +54,8 @@ def _last_status(app_module):
     return app_module.audit_log.tail()[-1]["status"]
 
 
-def _session_id(client):
-    client.post("/open-door", data=json.dumps({}), headers=_std_headers())
-    with client.session_transaction() as s:
-        return s["_session_id"]
-
-
-def test_open_door_session_blocked_flow(_client, app_module):
-    _block(app_module.rate_limiter.pin_session, _session_id(_client))
-    r = _client.post(
-        "/open-door", data=json.dumps({"pin": "1234"}), headers=_std_headers()
-    )
-    assert r.status_code == 401
-    assert r.get_json() == {"status": "error", "message": "NOT OPENED"}  # nothing says blocked
-    assert _last_status(app_module) == "BLOCKED"
-
-
-def test_open_door_ip_blocked_flow(_client, app_module, monkeypatch):
-    monkeypatch.setattr("app.client_identity", lambda: ("9.9.9.9", "sessX"))
-    _block(app_module.rate_limiter.pin_ip, "9.9.9.9")
+def test_open_door_blocked_flow(_client, app_module):
+    _block(app_module.rate_limiter.pins, UNKNOWN_PHONES)
     r = _client.post(
         "/open-door", data=json.dumps({"pin": "1234"}), headers=_std_headers()
     )
@@ -199,7 +182,7 @@ def test_admin_logs_parsing(_client, app_module):
 
 def test_blocked_denies_the_correct_pin_without_saying_so(_client, app_module):
     app_module.users_store.create_user("alice", "1234", doors=["door"])
-    _block(app_module.rate_limiter.pin_session, _session_id(_client))
+    _block(app_module.rate_limiter.pins, UNKNOWN_PHONES)
     r = _client.post(
         "/open-door", data=json.dumps({"pin": "1234"}), headers=_std_headers()
     )

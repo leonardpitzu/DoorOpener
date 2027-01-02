@@ -67,23 +67,21 @@ configuration:
           dooropener_access_refused) and a logbook entry. Off, DoorOpener writes
           nothing to Home Assistant's history. The brute-force alert is sent
           either way.
-      max_attempts:
-        name: Wrong PINs per device
-        description: Wrong PINs from one IP address before it is blocked.
       session_max_attempts:
-        name: Wrong PINs per browser
+        name: Wrong PINs before a block
         description: >-
-          Wrong PINs from one browser before it is blocked. Also the wrong admin
-          passwords allowed per IP address.
+          Counted per user on phones that opened a door before. All other phones
+          share one count, wherever they are. Also the wrong admin passwords
+          allowed per IP address.
       block_time_minutes:
         name: First block (minutes)
         description: >-
           How long the first block lasts. Each further block doubles, up to 24
-          hours; a correct PIN resets it.
+          hours; a day without wrong PINs starts over.
       max_global_attempts_per_hour:
         name: Alert threshold per hour
         description: >-
-          Wrong PINs per hour, from everyone together, that send a brute-force
+          Refused tries per hour, from everyone together, that send a brute-force
           alert to Home Assistant (notification dooropener_alert). Never locks
           anyone out.
       test_mode:

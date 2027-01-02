@@ -43,10 +43,9 @@ The keypad shows the doors in this order; drag entries to reorder them.
 | **Reverse proxies in front** | `0` when browsers connect directly, `1` behind a proxy or tunnel (see [Choose a setup](#choose-a-setup)) |
 | **Admin password on the keypad port (optional)** | Also offer the admin panel on port 6532, behind this password: at least 12 characters (see below) |
 | **Report to Home Assistant** | Openings and refusals of someone's own PIN as events and logbook entries (see [Home Assistant events](#home-assistant-events)). The brute-force alert is sent either way |
-| **Wrong PINs per device** | Wrong PINs from one IP address before it is blocked |
-| **Wrong PINs per browser** | Wrong PINs from one browser before it is blocked; also the wrong admin passwords allowed per IP address |
-| **First block (minutes)** | How long the first block lasts. Each further block doubles, up to 24 hours; a correct PIN resets it |
-| **Alert threshold per hour** | Wrong PINs per hour, from everyone together, that raise a brute-force alert. Never a lockout |
+| **Wrong PINs before a block** | Counted per user on phones that opened a door before; all other phones share one count (see [Security](#security)). Also the wrong admin passwords allowed per IP address |
+| **First block (minutes)** | How long the first block lasts. Each further block doubles, up to 24 hours; a day without wrong PINs starts over |
+| **Alert threshold per hour** | Refused tries per hour, from everyone together, that raise a brute-force alert. Never a lockout |
 | **Test mode** | Go through the motions without opening the door |
 
 ### Choose a setup
@@ -65,12 +64,12 @@ affected: it always opens inside Home Assistant, however you reach that.
   Open the keypad by the name on the certificate; plain `http://` and IP
   addresses stop working. If the certificate or key is missing, or they do not
   match, DoorOpener does not start and its log says why.
-- **B** gets HTTPS from the proxy. With `1`, the brute-force limits see each
-  visitor's own address, which DoorOpener takes from the proxy's
+- **B** gets HTTPS from the proxy. With `1`, the audit log and the admin login
+  limit see each visitor's own address, which DoorOpener takes from the proxy's
   `X-Forwarded-For`, and only from a proxy on your network: a client on the
   internet that reaches port 6532 around the proxy cannot pick its own address.
   With `0` behind a proxy, every visitor shares the proxy's address, so one
-  person's wrong PINs block everyone. Close port 6532 to the internet if you can.
+  person's wrong admin passwords block every admin. Close port 6532 to the internet if you can.
 - **C** works out of the box, but PINs travel unencrypted: do not forward the
   port to the internet this way.
 
@@ -167,13 +166,20 @@ the cleaner arrives. Test mode sends neither.
 
 ## Security
 
-- **Brute-force blocks** double with every repeat (5 min, 10 min, 20 min, ...
-  up to 24 hours) and reset when the client gets a PIN right. An IPv6 address
-  counts as its /64 network.
-- **Alerts, not lockouts**: when **Alert threshold per hour** failures pile
-  up within an hour, DoorOpener writes it to the audit log and raises a
-  persistent notification (id `dooropener_alert`) in Home Assistant. Valid PINs
-  keep working.
+- **Three wrong PINs, then a block.** A phone that opened a door before counts
+  for its user. All other phones share one count, whatever address they come
+  from, so more addresses buy no more guesses. Blocks double with every repeat
+  (5 min, 10 min, 20 min, ... up to 24 hours). A right PIN does not clear the
+  count; a day without wrong PINs does.
+- **Strangers cannot lock you out**: their wrong PINs never block a phone that
+  opened a door before. They do block other new phones. If a new user gets
+  "NOT OPENED" with the right PIN during an attack, restart DoorOpener, which
+  lifts every block, and let them try again. A browser in private mode, or with
+  its cookies deleted, is a new phone too.
+- **Alerts**: a persistent notification (id `dooropener_alert`) in Home
+  Assistant when **Alert threshold per hour** tries are refused within an hour,
+  and when unknown phones are blocked for an hour or longer, which is what a
+  slow guesser gets.
 - **No PIN oracle**: a disabled PIN, one outside its window, or one for another
   door is answered like any wrong PIN; only the audit log names the account
   and the reason. A blocked keypad gives that same answer, even to a right PIN.
@@ -195,6 +201,10 @@ All app data is stored in `/data/` (persisted across restarts):
 
 ## Upgrading
 
+- **3.3**: three wrong PINs block, counted per user on phones that opened a door
+  before, and together for all other phones (see [Security](#security)). A right
+  PIN no longer clears the count. The setting **Wrong PINs per device** is gone.
+  Nothing to do.
 - **3.2.1**: the app no longer gets access to Home Assistant's configuration
   folder, which it never used. Nothing to do.
 - **3.2**: when the door's entity is missing or unavailable in Home Assistant,

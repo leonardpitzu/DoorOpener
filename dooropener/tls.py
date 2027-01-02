@@ -20,6 +20,39 @@ logger = logging.getLogger("dooropener")
 # as long as it likes, and a handful of them freeze the keypad.
 REQUEST_TIMEOUT = 15.0
 SEND_TIMEOUT = 60.0
+# How many connections from one address may keep a thread waiting at once, of the 32
+# in gunicorn.conf.py. A browser opens up to 6, so a household fits; one client
+# stalling on purpose no longer gets every thread.
+MAX_WAITING_PER_ADDRESS = 12
+
+
+class _Waiting:
+    """Counts the connections of each address that a server thread is waiting on."""
+
+    def __init__(self):
+        self._counts: dict[str, int] = {}
+        self._lock = threading.Lock()
+
+    @contextlib.contextmanager
+    def one_more(self, address: str):
+        """Hold one of *address*'s places while waiting. Raises ConnectionResetError when all are taken."""
+        with self._lock:
+            count = self._counts.get(address, 0) + 1
+            if count > MAX_WAITING_PER_ADDRESS:
+                raise ConnectionResetError(errno.ECONNRESET, "too many slow connections from this address")
+            self._counts[address] = count
+        if count == MAX_WAITING_PER_ADDRESS:
+            logger.info("%d connections from %s are waiting at once; dropping any more", count, address or "unknown")
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._counts[address] -= 1
+                if not self._counts[address]:
+                    del self._counts[address]
+
+
+_waiting = _Waiting()
 
 
 class _BoundedSocket(ssl.SSLSocket):
@@ -88,18 +121,22 @@ class _BoundedSocket(ssl.SSLSocket):
                 self._drop()
             super().settimeout(remaining)
         try:
-            yield
+            with _waiting.one_more(self._address()):
+                yield
         except TimeoutError:
             self._drop()
 
+    def _address(self) -> str:
+        """The client's address, or "" when it is already gone."""
+        try:
+            peer = self.getpeername()
+        except OSError:
+            return ""
+        return peer[0] if isinstance(peer, tuple) else ""
+
     def _drop(self):
         if self._started:
-            try:
-                peer = self.getpeername()
-            except OSError:
-                peer = None
-            logger.info("Dropped a client that was too slow to send its request: %s",
-                        peer[0] if isinstance(peer, tuple) else "unknown")
+            logger.info("Dropped a client that was too slow to send its request: %s", self._address() or "unknown")
         raise ConnectionResetError(errno.ECONNRESET, "client too slow") from None
 
 

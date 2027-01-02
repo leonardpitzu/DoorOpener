@@ -51,7 +51,7 @@ def test_each_block_doubles_up_to_the_cap(clock):
     assert lengths[-1] == MAX_BLOCK_TIME
 
 
-def test_success_forgets_failures_and_backoff(clock):
+def test_a_reset_forgets_failures_and_backoff(clock):
     t = Throttle(3, BLOCK)
     _fail_until_blocked(t, "ip")
     clock(BLOCK)
@@ -112,9 +112,8 @@ def test_what_an_address_is_counted_under(address, counted_as):
 
 
 def test_one_ipv6_network_shares_one_counter():
-    limits = RateLimiter()
-    for throttle in (limits.pin_ip, limits.admin_ip):
-        for n in range(throttle.limit):
-            throttle.fail(f"2001:db8:1:2::{n + 1:x}")
-        assert throttle.blocked_until("2001:db8:1:2::ffff")
-        assert not throttle.blocked_until("2001:db8:1:3::1")
+    throttle = RateLimiter().admin_ip
+    for n in range(throttle.limit):
+        throttle.fail(f"2001:db8:1:2::{n + 1:x}")
+    assert throttle.blocked_until("2001:db8:1:2::ffff")
+    assert not throttle.blocked_until("2001:db8:1:3::1")

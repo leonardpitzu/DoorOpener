@@ -19,7 +19,8 @@ const STATUS_LABELS = {
     EXPIRED: 'Expired',
     USED_UP: 'Used up',
     OUTSIDE_SCHEDULE: 'Outside hours',
-    GLOBAL_THRESHOLD: 'Many wrong PINs',
+    GLOBAL_THRESHOLD: 'Many refused tries',
+    CHOICE: 'Asked which door',
     SWITCHED_OFF: 'Guest switched off',
     ADMIN_SUCCESS: 'Admin login',
     ADMIN_FAILURE: 'Admin login failed',
@@ -30,7 +31,7 @@ const STATUS_LABELS = {
     ADMIN_USER_DELETE: 'User deleted',
 };
 const GOOD_STATUSES = ['SUCCESS', 'ADMIN_SUCCESS'];
-const NEUTRAL_STATUSES = ['SWITCHED_OFF', 'ADMIN_LOGS_CLEAR', 'ADMIN_USER_CREATE', 'ADMIN_USER_UPDATE', 'ADMIN_USER_DELETE'];
+const NEUTRAL_STATUSES = ['CHOICE', 'SWITCHED_OFF', 'ADMIN_LOGS_CLEAR', 'ADMIN_USER_CREATE', 'ADMIN_USER_UPDATE', 'ADMIN_USER_DELETE'];
 
 let allLogs = [];
 let allUsers = [];
